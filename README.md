@@ -1,5 +1,7 @@
 # hdslave Necronomicon
 
+> **Work in progress.**
+
 **A polyrhythmic subharmonic synthesizer (Subharmonicon panel & flow) as a CLAP plug-in for the Akai MPC Sample.**
 
 <table>
