@@ -1,5 +1,7 @@
 #include <clap/clap.h>
+#include "../src/melodee_screen.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +43,7 @@ struct StrictHostCtx
     int badHostCalls = 0;
     int paramRescans = 0;
     int flushRequests = 0;
+    int processRequests = 0;
     int presetLoadedCalls = 0;
     int stateDirtyCalls = 0;
     int callbackRequests = 0;
@@ -119,7 +122,11 @@ const void* CLAP_ABI hostGetExtension (const clap_host_t* h, const char* id)
     return nullptr;
 }
 void CLAP_ABI hostRequestRestart (const clap_host_t* h) { checkHostPtr (h, "host.request_restart"); }
-void CLAP_ABI hostRequestProcess (const clap_host_t* h) { checkHostPtr (h, "host.request_process"); }
+void CLAP_ABI hostRequestProcess (const clap_host_t* h)
+{
+    checkHostPtr (h, "host.request_process");
+    ++static_cast<StrictHostCtx*> (h->host_data)->processRequests;
+}
 void CLAP_ABI hostRequestCallback (const clap_host_t* h)
 {
     checkHostPtr (h, "host.request_callback");
@@ -221,6 +228,281 @@ std::string resolveBinaryPath (const std::string& clapPath, std::string& baseOut
 #endif
 }
 
+// Reports the host refuses (0.1.7) ------------------------------------------------------------------------------
+// A host whose output queue is full refuses a report, and a host may flush the plug-in while it is inactive. A
+// refused report is kept and sent at the next block or flush, with a request to be run (active) or flushed
+// (inactive); a flush with no output queue asks for nothing; a button pressed in an inactive flush reports its release.
+
+// The plug-in's reports, with their flags and frames. `rejected`'s values are refused, as a full queue would refuse
+// them; gestures are taken.
+struct RetryOut
+{
+    std::vector<std::pair<clap_id, double>> values;
+    std::vector<uint32_t> flags, times;
+    clap_id rejected = CLAP_INVALID_ID;
+    static bool CLAP_ABI push (const clap_output_events_t* list, const clap_event_header_t* h)
+    {
+        auto& self = *static_cast<RetryOut*> (list->ctx);
+        if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
+        {
+            const auto* v = reinterpret_cast<const clap_event_param_value_t*> (h);
+            if (v->param_id == self.rejected) return false;
+            self.values.push_back ({ v->param_id, v->value });
+            self.flags.push_back (h->flags);
+            self.times.push_back (h->time);
+        }
+        return true;
+    }
+    clap_output_events_t list { this, push };
+    long count (clap_id id, double value) const
+    {
+        return long (std::count (values.begin(), values.end(), std::pair<clap_id, double> { id, value }));
+    }
+    bool recordable (clap_id id, double value, uint32_t time) const
+    {
+        for (size_t i = 0; i < values.size(); ++i)
+            if (values[i] == std::pair<clap_id, double> { id, value } && (flags[i] != 0 || times[i] != time)) return false;
+        return true;
+    }
+};
+
+struct ParamIn
+{
+    std::vector<clap_event_param_value_t> events;
+    void add (uint32_t time, clap_id id, double value)
+    {
+        clap_event_param_value_t e {};
+        e.header = { sizeof (e), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        e.param_id = id;
+        e.note_id = -1; e.port_index = -1; e.channel = -1; e.key = -1;
+        e.value = value;
+        events.push_back (e);
+    }
+    static uint32_t CLAP_ABI size (const clap_input_events_t* l) { return uint32_t (static_cast<const ParamIn*> (l->ctx)->events.size()); }
+    static const clap_event_header_t* CLAP_ABI get (const clap_input_events_t* l, uint32_t i)
+    {
+        return &static_cast<const ParamIn*> (l->ctx)->events[i].header;
+    }
+    clap_input_events_t list { this, size, get };
+};
+
+// One plug-in from `entry` (the desktop build, or the MPC plug-in inside it) on its own strict host, active.
+struct RetryInstance
+{
+    StrictHostCtx ctx {};
+    clap_host_t host { CLAP_VERSION, &ctx, "hdslave-strict-host", "hdslave", "", "1.0.0",
+                       hostGetExtension, hostRequestRestart, hostRequestProcess, hostRequestCallback };
+    const clap_plugin_t* plug = nullptr;
+    const clap_plugin_params_t* params = nullptr;
+    bool active = false;
+    explicit RetryInstance (const clap_plugin_entry_t* entry)
+    {
+        ctx.expectedHost = &host;
+        const auto* factory = static_cast<const clap_plugin_factory_t*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
+        const auto* desc = factory ? factory->get_plugin_descriptor (factory, 0) : nullptr;
+        plug = desc ? factory->create_plugin (factory, &host, desc->id) : nullptr;
+        if (plug && !plug->init (plug)) { plug->destroy (plug); plug = nullptr; }
+        if (plug) params = static_cast<const clap_plugin_params_t*> (plug->get_extension (plug, CLAP_EXT_PARAMS));
+        if (plug && params) activate();
+    }
+    RetryInstance (const RetryInstance&) = delete;
+    ~RetryInstance()
+    {
+        if (!plug) return;
+        deactivate();
+        plug->destroy (plug);
+    }
+    bool ok() const { return plug && params && active; }
+    void activate() { active = plug->activate (plug, 48000.0, 1, 512) && plug->start_processing (plug); }
+    void deactivate()
+    {
+        if (!active) return;
+        plug->stop_processing (plug);
+        plug->deactivate (plug);
+        active = false;
+    }
+    clap_id id (const char* name) const
+    {
+        for (uint32_t i = 0; i < params->count (plug); ++i)
+        {
+            clap_param_info_t info {};
+            if (params->get_info (plug, i, &info) && std::strcmp (info.name, name) == 0) return info.id;
+        }
+        return CLAP_INVALID_ID;
+    }
+    double value (clap_id id) const
+    {
+        double v = -1.0;
+        params->get_value (plug, id, &v);
+        return v;
+    }
+    void block (const clap_input_events_t* in, const clap_output_events_t* out)
+    {
+        float left[128] {}, right[128] {};
+        float* outs[2] = { left, right };
+        clap_audio_buffer_t buffer { outs, nullptr, 2, 0, 0 };
+        clap_process_t proc {};
+        proc.frames_count = 128;
+        proc.audio_outputs = &buffer;
+        proc.audio_outputs_count = 1;
+        proc.in_events = in;
+        proc.out_events = out;
+        plug->process (plug, &proc);
+    }
+};
+
+bool retryCheck (bool ok, const char* what, const char* detail = "")
+{
+    if (!ok) std::fprintf (stderr, "FAIL: %s %s\n", what, detail);
+    return ok;
+}
+
+bool testReportRetry (const clap_plugin_entry_t* entry, const clap_plugin_entry_t* inner)
+{
+    bool ok = true;
+    // A button's release refused (pressed in a block, in an active flush, in one with no output queue) comes once at
+    // the next block, recordable, and the plug-in asks to be run again for it.
+    enum class First { process, flush, flushNoOut };
+    for (const char* name : { "Reset", "Next", "Trigger" })
+        for (const First first : { First::process, First::flush, First::flushNoOut })
+        {
+            RetryInstance a (entry);
+            if (!retryCheck (a.ok(), "release retry: plug-in", name)) return false;
+            const clap_id button = a.id (name);
+            RetryOut out;
+            out.rejected = button;
+            ParamIn press, none;
+            press.add (first == First::process ? 17 : 0, button, 1.0);
+            const int asked = a.ctx.processRequests;
+            if (first == First::process) a.block (&press.list, &out.list);
+            else a.params->flush (a.plug, &press.list, first == First::flush ? &out.list : nullptr);
+            ok &= retryCheck (a.ctx.processRequests > asked, "a refused release asks to be run again:", name);
+            out.rejected = CLAP_INVALID_ID;
+            a.block (&none.list, &out.list);
+            a.params->flush (a.plug, &none.list, &out.list);
+            ok &= retryCheck (out.count (button, 0.0) == 1 && out.recordable (button, 0.0, 0), "a refused release comes once:", name);
+            ok &= retryCheck (a.value (button) == 0.0, "the button reads released:", name);
+        }
+    // A button pressed through an inactive flush reports its release (refused: after a request for a flush, at the
+    // next one); a value under 0.5 is no press and reports nothing.
+    for (const char* name : { "Reset", "Next", "Trigger" })
+        for (const bool refuse : { false, true })
+        {
+            RetryInstance a (entry);
+            if (!retryCheck (a.ok(), "inactive release: plug-in", name)) return false;
+            a.deactivate();
+            const clap_id button = a.id (name);
+            RetryOut out;
+            if (refuse) out.rejected = button;
+            ParamIn low, press, none;
+            low.add (0, button, 0.25);
+            press.add (0, button, 1.0);
+            a.params->flush (a.plug, &low.list, &out.list);
+            const int flushes = a.ctx.flushRequests;
+            a.params->flush (a.plug, &press.list, &out.list);
+            if (refuse) ok &= retryCheck (a.ctx.flushRequests > flushes, "a refused inactive release asks for a flush:", name);
+            out.rejected = CLAP_INVALID_ID;
+            a.params->flush (a.plug, &none.list, &out.list);
+            ok &= retryCheck (out.values.size() == 1 && out.count (button, 0.0) == 1 && out.recordable (button, 0.0, 0),
+                              "an inactive press reports its release once:", name);
+        }
+    // An inactive flush with no output queue keeps a refused release and asks for no flush from inside it (a host that
+    // answered with another such flush would loop); the next flush with a queue sends it.
+    {
+        RetryInstance a (entry);
+        if (!retryCheck (a.ok(), "null flush: plug-in")) return false;
+        const clap_id button = a.id ("Trigger");
+        RetryOut out;
+        out.rejected = button;
+        ParamIn press, none;
+        press.add (0, button, 1.0);
+        a.block (&press.list, &out.list);
+        a.deactivate();
+        const int flushes = a.ctx.flushRequests;
+        a.params->flush (a.plug, &none.list, nullptr);
+        a.params->flush (a.plug, &none.list, nullptr);
+        ok &= retryCheck (a.ctx.flushRequests == flushes, "a flush with no queue asks for no flush");
+        out.rejected = CLAP_INVALID_ID;
+        a.params->flush (a.plug, &none.list, &out.list);
+        ok &= retryCheck (out.count (button, 0.0) == 1, "the kept release comes at the next flush with a queue");
+    }
+    // A button pressed in such a flush (inactive, no queue) keeps its release the same way, asking for nothing; the
+    // next flush with room sends it, once.
+    for (const char* name : { "Reset", "Next", "Trigger" })
+    {
+        RetryInstance a (entry);
+        if (!retryCheck (a.ok(), "null-flush press: plug-in", name)) return false;
+        a.deactivate();
+        const clap_id button = a.id (name);
+        ParamIn press, none;
+        press.add (0, button, 1.0);
+        const int flushes = a.ctx.flushRequests, processes = a.ctx.processRequests;
+        a.params->flush (a.plug, &press.list, nullptr);
+        ok &= retryCheck (a.ctx.flushRequests == flushes && a.ctx.processRequests == processes,
+                          "a press in a flush with no queue asks for nothing:", name);
+        RetryOut room;
+        a.params->flush (a.plug, &none.list, &room.list);
+        a.params->flush (a.plug, &none.list, &room.list);
+        ok &= retryCheck (room.values.size() == 1 && room.count (button, 0.0) == 1 && room.recordable (button, 0.0, 0),
+                          "its release comes once at the next flush with room:", name);
+    }
+    // A release waiting when a state is loaded is still sent: a load voids only the page's edits.
+    {
+        RetryInstance a (entry);
+        if (!retryCheck (a.ok(), "load: plug-in")) return false;
+        const clap_id button = a.id ("Next");
+        RetryOut out;
+        out.rejected = button;
+        ParamIn press, none;
+        press.add (0, button, 1.0);
+        a.block (&press.list, &out.list);
+        const auto* state = static_cast<const clap_plugin_state_t*> (a.plug->get_extension (a.plug, CLAP_EXT_STATE));
+        MemStream ms;
+        clap_ostream_t os { &ms, MemStream::write };
+        clap_istream_t is { &ms, MemStream::read };
+        ok &= retryCheck (state && state->save (a.plug, &os) && state->load (a.plug, &is), "load: state round trip");
+        out.rejected = CLAP_INVALID_ID;
+        a.block (&none.list, &out.list);
+        ok &= retryCheck (out.count (button, 0.0) == 1, "a release waiting at a state load still comes");
+    }
+    // A value the MPC page set that the host refuses asks to be run again (active) or flushed (inactive). The desktop
+    // panel has no page input, so this drives the MPC plug-in inside the build directly.
+    if (!inner)
+    {
+        std::printf ("SKIP  page report retry: the inner plug-in's entry is not exported here\n");
+        return ok;
+    }
+    for (const bool active : { true, false })
+    {
+        RetryInstance a (inner);
+        if (!retryCheck (a.ok(), "page retry: plug-in")) return false;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plug->get_extension (a.plug, MELODEE_SCREEN_CLAP));
+        if (!retryCheck (screen && screen->input, "page retry: screen")) return false;
+        if (!active) a.deactivate();
+        for (const melodee_screen_input_t e : { melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 },
+                                                 melodee_screen_input_t { MELODEE_SCREEN_PUSH, 0, 0 },
+                                                 melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 } })
+            ok &= retryCheck (screen->input (a.plug, &e), "page retry: input");
+        const clap_id rhythm = a.id ("Rhythm 3");
+        const double dialled = a.value (rhythm);
+        ok &= retryCheck (dialled == 7.0, "page retry: the page set Rhythm 3");
+        RetryOut out;
+        out.rejected = rhythm;
+        ParamIn none;
+        const int processes = a.ctx.processRequests, flushes = a.ctx.flushRequests;
+        auto callback = [&] { if (active) a.block (&none.list, &out.list); else a.params->flush (a.plug, &none.list, &out.list); };
+        callback();
+        ok &= retryCheck (active ? a.ctx.processRequests > processes : a.ctx.flushRequests > flushes,
+                          "a refused page value asks to be run again:", active ? "active" : "inactive");
+        out.rejected = CLAP_INVALID_ID;
+        callback();
+        callback();
+        ok &= retryCheck (out.count (rhythm, dialled) == 1 && out.recordable (rhythm, dialled, 0),
+                          "a refused page value comes once:", active ? "active" : "inactive");
+    }
+    return ok;
+}
+
 bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 {
     std::string baseName;
@@ -234,6 +516,7 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
         return false;
     }
     const auto* entry = reinterpret_cast<const clap_plugin_entry_t*> (GetProcAddress (lib, "clap_entry"));
+    const auto* innerEntry = reinterpret_cast<const clap_plugin_entry_t*> (GetProcAddress (lib, "hdslave_inner_clap_entry"));
 #else
     void* lib = dlopen (binPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!lib)
@@ -242,6 +525,8 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
         return false;
     }
     const auto* entry = reinterpret_cast<const clap_plugin_entry_t*> (dlsym (lib, "clap_entry"));
+    // The MPC plug-in inside the build (its entry renamed): for what the desktop panel cannot reach, the page's input.
+    const auto* innerEntry = reinterpret_cast<const clap_plugin_entry_t*> (dlsym (lib, "hdslave_inner_clap_entry"));
 #endif
 
     if (!entry || !entry->init (clapPath.c_str()))
@@ -442,7 +727,12 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     plug->stop_processing (plug);
     plug->deactivate (plug);
     plug->destroy (plug);
+
+    // 6. Reports the host refuses, and an inactive host's flushes
+    const bool retried = testReportRetry (entry, innerEntry);
+    if (retried) std::printf ("PASS  %-22s  refused reports kept and resent, inactive button releases\n", desc->name);
     entry->deinit();
+    if (!retried) return false;
 
 #ifdef _WIN32
     FreeLibrary (lib);
