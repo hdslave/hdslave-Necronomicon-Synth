@@ -83,6 +83,14 @@ Plugin& of (const clap_plugin* p) { return *static_cast<Plugin*> (p->plugin_data
 
 static_assert (paramCount <= 64, "page edits use one bit per parameter");
 
+// The momentary buttons' bits in `outgoing`: a release waiting there stays through a state or preset load.
+constexpr uint64_t buttonBits = [] {
+    uint64_t bits = 0;
+    for (uint32_t i = 0; i < paramCount; ++i)
+        if (paramTable[i].kind == Kind::button) bits |= uint64_t (1) << i;
+    return bits;
+}();
+
 void repaint (Plugin& p, uint32_t flags = 0)
 {
     if (p.hostScreen && p.hostScreen->redraw) p.hostScreen->redraw (p.host, flags);
@@ -98,10 +106,26 @@ void publishScreen (Plugin& p, bool colorsMoved = false)
     p.valuesMoved = false;
 }
 
+// A report the host refused waits for its next callback: ask for one, since a host may not run a sleeping instrument.
+void askToReport (Plugin& p)
+{
+    if (p.active)
+    {
+        if (p.host->request_process) p.host->request_process (p.host);
+    }
+    else if (p.hostParams && p.hostParams->request_flush)
+        p.hostParams->request_flush (p.host);
+}
+
+// The values the page set, and the buttons' releases the host refused, told to the host: each parameter's latest
+// value (a button's is always 0, released), recordable. One the host refuses waits for the next block or flush. With
+// no queue at all (a flush may have none) they wait without asking: a host that answered with another such flush would
+// loop.
 void tellHost (Plugin& p, const clap_output_events* out)
 {
     if (!out || !p.outgoing.load (std::memory_order_relaxed)) return;
     uint64_t bits = p.outgoing.exchange (0, std::memory_order_acquire);
+    bool refused = false;
     while (bits)
     {
         const unsigned i = unsigned (__builtin_ctzll (bits));
@@ -110,9 +134,29 @@ void tellHost (Plugin& p, const clap_output_events* out)
         clap_event_param_value e {};
         e.header = { sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
         e.param_id = paramTable[i].id; e.note_id = e.port_index = e.channel = e.key = -1;
-        e.value = p.values[i].load (std::memory_order_relaxed);
-        if (!out->try_push (out, &e.header)) p.outgoing.fetch_or (bit, std::memory_order_release);
+        e.value = paramTable[i].kind == Kind::button ? 0.0 : p.values[i].load (std::memory_order_relaxed);
+        if (!out->try_push (out, &e.header))
+        {
+            p.outgoing.fetch_or (bit, std::memory_order_release); // again next time
+            refused = true;
+        }
     }
+    if (refused) askToReport (p);
+}
+
+// A momentary button reports itself released (0, recordable, at `time`), so the host's copy never stays pressed. One
+// the host refuses, or with no queue to send it in, waits in `outgoing` for the next block or flush; only a press, never
+// its retry, acts.
+void reportRelease (Plugin& p, int index, uint32_t time, const clap_output_events* out)
+{
+    clap_event_param_value back {};
+    back.header = { sizeof (back), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+    back.param_id = paramTable[index].id;
+    back.note_id = back.port_index = back.channel = back.key = -1;
+    back.value = 0.0;
+    if (out && out->try_push (out, &back.header)) return;
+    p.outgoing.fetch_or (uint64_t (1) << index, std::memory_order_release);
+    if (out || p.active) askToReport (p); // never a flush asked for from inside a flush with no queue
 }
 
 void takePresses (Plugin& p)
@@ -213,15 +257,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 if (value >= 0.5f)
                 {
                     p.engine.press (info.id);
-                    if (out != nullptr)
-                    {
-                        clap_event_param_value back {};
-                        back.header = { sizeof (back), std::min (e->time, lastFrame), CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
-                        back.param_id = info.id;
-                        back.note_id = back.port_index = back.channel = back.key = -1;
-                        back.value = 0.0;
-                        out->try_push (out, &back.header);
-                    }
+                    reportRelease (p, index, std::min (e->time, lastFrame), out);
                 }
                 p.values[index].store (0.0f, std::memory_order_relaxed);
                 p.applied[index] = 0.0f;
@@ -289,12 +325,18 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 handle (p, e, out, 0);
             continue;
         }
-        // Not active, the engine is not running: only values are kept (buttons do nothing).
+        // Not active, the engine is not running: only values are kept. A button's press does nothing, but the button
+        // still reports itself released, as it does when active.
         if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
             const int index = paramIndex (v->param_id);
-            if (index >= 0 && paramTable[index].kind != Kind::button)
+            if (index >= 0 && paramTable[index].kind == Kind::button)
+            {
+                if (clampParam (paramTable[index], (float) v->value) >= 0.5f)
+                    reportRelease (p, index, 0, out);
+            }
+            else if (index >= 0)
             {
                 const float value = clampParam (paramTable[index], (float) v->value);
                 if (paramTable[index].id == ParamId::seqOct && value != p.values[index].load (std::memory_order_relaxed))
@@ -349,7 +391,7 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
 void setAll (Plugin& p, const float* values)
 {
     p.generation.fetch_add (1, std::memory_order_release);
-    p.outgoing.store (0, std::memory_order_release);
+    p.outgoing.fetch_and (buttonBits, std::memory_order_acq_rel); // the page's edits give way; a release still waits
     for (uint32_t i = 0; i < paramCount; ++i)
         p.values[i].store (values[i], std::memory_order_relaxed);
     p.mainChanged.store (true, std::memory_order_release);

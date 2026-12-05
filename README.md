@@ -262,7 +262,10 @@ exactly as its values sent as events; a choke for one key silencing the voice on
 still held sounding; All Sound Off silencing a Hold drone (All Notes Off not touching it), while
 playing in EG: On only until the next step, Trigger sounding the drone again, a pad's step ending at a song jump,
 a mid-grid Play landing the same at every block size, a page press the host slept on and one voided by a reset,
-hostile tempos (0, 2000, nan, infinite) and sample rates, a state from a newer version refused, nan/inf text refused;
+a button's release and a page's value the host refuses (its queue full) sent once at the next block or flush, recordable,
+with a request to be run (or flushed, inactive) and never a flush asked from an inactive flush with no queue, the retry pressing
+nothing again and a release still sent after a preset load, a button pressed in an inactive flush acting not at all but
+reporting its release (a value under 0.5 reporting nothing), hostile tempos (0, 2000, nan, infinite) and sample rates, a state from a newer version refused, nan/inf text refused;
 and finite, bounded output at 60 random and extreme settings, never stuck at the ceiling (what a NaN inside would
 give).
 
@@ -280,4 +283,4 @@ Copy `build/Necronomicon.clap` to `Melodee/Plugins/hdslave/hdslave Necronomicon.
 card's folder), then pick it on an empty track: Stage, Plugin, hdslave, hdslave Necronomicon. It needs only libc and libm, glibc 2.35 or
 newer (the MPC has 2.39); the build is about 1.2 MB.
 
-Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed the Linux host tests above. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.
+Version 0.3.1 (reports a host refuses are kept and sent again, and a button pressed while inactive reports its release; 0 of 50 fingerprints moved) passed the Linux host tests above. hdslaveOS and Melodee accept every report and never call the parameter flush, so on the MPC nothing changes: this is for desktop and other CLAP hosts. Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed them too. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.

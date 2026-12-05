@@ -92,18 +92,35 @@ struct Events
     void sort() { std::stable_sort (list.begin(), list.end(), [] (const Any& a, const Any& b) { return a.header.time < b.header.time; }); }
 };
 
-// What the plug-in sends back: parameter values it changed itself (the buttons returning to 0).
+// What the plug-in sends back: parameter values it changed itself (the buttons returning to 0), with each one's flags
+// and frame. A host whose queue is full refuses: `rejectedParam`'s values are refused, as a full queue would.
 struct OutEvents
 {
     std::vector<std::pair<clap_id, double>> values;
+    std::vector<uint32_t> flags, times;
+    clap_id rejectedParam = CLAP_INVALID_ID;
     clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* h) {
+        auto& self = *static_cast<OutEvents*> (o->ctx);
         if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (h);
-            static_cast<OutEvents*> (o->ctx)->values.push_back ({ v->param_id, v->value });
+            if (v->param_id == self.rejectedParam)
+                return false;
+            self.values.push_back ({ v->param_id, v->value });
+            self.flags.push_back (h->flags);
+            self.times.push_back (h->time);
         }
         return true;
     } };
+    long count (clap_id id, double value) const { return (long) std::count (values.begin(), values.end(), std::pair<clap_id, double> { id, value }); }
+    // Every report of (id, value) recordable (no flags) and at frame `time`.
+    bool all (clap_id id, double value, uint32_t time) const
+    {
+        for (size_t i = 0; i < values.size(); ++i)
+            if (values[i] == std::pair<clap_id, double> { id, value } && (flags[i] != 0 || times[i] != time))
+                return false;
+        return true;
+    }
 };
 
 // The transport a block hears: Melodee's way, the place at the block's start counted on by its frames.
@@ -2280,6 +2297,197 @@ void testKeyChoke()
     CHECK (choked (held, { 60, 64 }, 64) == false && rms (l, 128 * 150, 2400) > 0.1); // 60 under it still held
 }
 
+// 0.3.1: a report the host refuses (its output queue full) is kept and sent at the next block or flush, and the
+// plug-in asks to be run again for it. hdslaveOS and Melodee accept every report and never call the flush; a desktop
+// host may do both.
+bool anySound (const std::vector<float>& x)
+{
+    return std::any_of (x.begin(), x.end(), [] (float v) { return v != 0.0f; });
+}
+const auto playingFromTop = [] (uint64_t at) { return playingFrom (0.0, 120.0, 48000.0, at); };
+
+// A button's release refused (pressed in a block, in an active flush, in an active flush with no output queue) comes
+// once at the next block, recordable, at its first frame; the retry never presses again: the output is the same as
+// with the release taken at once.
+void testButtonReleaseRetry()
+{
+    enum class First { process, flush, flushNoOut };
+    for (const char* name : { "Reset", "Next", "Trigger" })
+        for (const First first : { First::process, First::flush, First::flushNoOut })
+        {
+            std::vector<float> heard[2], right;
+            for (int refuse = 0; refuse < 2; ++refuse)
+            {
+                Instance a;
+                CHECK (a.loadPreset ("polyrhythm-bass"));
+                const auto button = a.id (name);
+                OutEvents out;
+                if (refuse) out.rejectedParam = button;
+                const int asked = processRequests;
+                if (first != First::process)
+                {
+                    Events press;
+                    press.param (0, button, 1.0);
+                    a.params->flush (a.plugin, &press.in, first == First::flush ? &out.out : nullptr);
+                }
+                a.render (128 * 80, 128, heard[refuse], right, playingFromTop, [&] (uint64_t at, uint32_t, Events& e) {
+                    if (at == 0 && first == First::process) e.param (17, button, 1.0);
+                    if (at == 128) out.rejectedParam = CLAP_INVALID_ID; // room again from the second block
+                }, &out);
+                const bool late = refuse || first == First::flushNoOut;
+                if (late) CHECK (processRequests > asked);
+                CHECK (out.count (button, 0.0) == 1);
+                CHECK (out.all (button, 0.0, ! late && first == First::process ? 17 : 0));
+                Events none;
+                a.params->flush (a.plugin, &none.in, &out.out);
+                CHECK (out.count (button, 0.0) == 1 && a.value (name) == 0.0); // once only
+            }
+            CHECK (anySound (heard[0]) && heard[0] == heard[1]);
+        }
+    // A release waiting when a preset is loaded is still sent: a load voids only the page's edits.
+    {
+        Instance a;
+        const auto button = a.id ("Next");
+        OutEvents out;
+        out.rejectedParam = button;
+        std::vector<float> l, r;
+        a.render (128, 128, l, r, playingFromTop, [&] (uint64_t, uint32_t, Events& e) { e.param (0, button, 1.0); }, &out);
+        CHECK (a.loadPreset ("polyrhythm-bass"));
+        out.rejectedParam = CLAP_INVALID_ID;
+        a.render (128, 128, l, r, playingFromTop, {}, &out);
+        CHECK (out.count (button, 0.0) == 1);
+    }
+}
+
+// A button pressed through a flush while inactive does nothing, then or later, and reports itself released as it does
+// when active, so the host's copy never stays pressed. Refused, the release asks for a flush and comes at the next
+// one. A value under 0.5 is no press and reports nothing.
+void testInactiveButtonRelease()
+{
+    for (const char* name : { "Reset", "Next", "Trigger" })
+        for (const bool refuse : { false, true })
+        {
+            std::vector<float> heard[2], right;
+            for (int pressed = 0; pressed < 2; ++pressed)
+            {
+                Instance a;
+                CHECK (a.loadPreset ("polyrhythm-bass"));
+                a.render (128 * 4, 128, heard[pressed], right, playingFromTop);
+                a.plugin->stop_processing (a.plugin);
+                a.plugin->deactivate (a.plugin);
+                const auto button = a.id (name);
+                OutEvents out;
+                Events press, none;
+                press.param (0, button, pressed ? 1.0 : 0.25);
+                if (refuse) out.rejectedParam = button;
+                const int flushes = flushRequests;
+                a.params->flush (a.plugin, &press.in, &out.out);
+                if (refuse && pressed) CHECK (flushRequests > flushes);
+                out.rejectedParam = CLAP_INVALID_ID;
+                a.params->flush (a.plugin, &none.in, &out.out);
+                CHECK (out.count (button, 0.0) == pressed && out.all (button, 0.0, 0));
+                CHECK (out.values.size() == (size_t) pressed && a.value (name) == 0.0);
+                CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
+                CHECK (a.plugin->start_processing (a.plugin));
+                a.render (128 * 80, 128, heard[pressed], right, [] (uint64_t at) { return playingFrom (2.0, 120.0, 48000.0, at); }, {}, &out);
+                CHECK (out.values.size() == (size_t) pressed);
+            }
+            CHECK (anySound (heard[0]) && heard[0] == heard[1]);
+        }
+}
+
+// An inactive flush with no output queue keeps a pending report (a refused release, a page value) for later and asks
+// for no flush from inside it: a host that answered with another such flush would loop. A flush with a queue sends it.
+void testNullFlushNoLoop()
+{
+    Instance a;
+    const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+    const auto button = a.id ("Trigger"), rhythm = a.id ("Rhythm 3");
+    OutEvents out;
+    out.rejectedParam = button;
+    std::vector<float> l, r;
+    a.render (128, 128, l, r, [] (uint64_t) { return stopped; }, [&] (uint64_t, uint32_t, Events& e) { e.param (0, button, 1.0); }, &out);
+    a.plugin->stop_processing (a.plugin);
+    a.plugin->deactivate (a.plugin);
+    for (const melodee_screen_input_t e : { melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 },
+                                             melodee_screen_input_t { MELODEE_SCREEN_PUSH, 0, 0 },
+                                             melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 } })
+        CHECK (screen->input (a.plugin, &e));
+    const double dialled = a.value ("Rhythm 3");
+    const int before = flushRequests;
+    Events empty;
+    a.params->flush (a.plugin, &empty.in, nullptr);
+    a.params->flush (a.plugin, &empty.in, nullptr);
+    CHECK (flushRequests == before);
+    out.rejectedParam = CLAP_INVALID_ID;
+    a.params->flush (a.plugin, &empty.in, &out.out);
+    CHECK (out.count (button, 0.0) == 1 && out.count (rhythm, dialled) == 1);
+    CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
+    CHECK (a.plugin->start_processing (a.plugin));
+    // A button pressed in such a flush (inactive, no queue) keeps its release the same way, asking for nothing; the
+    // next flush with room sends it, once.
+    for (const char* name : { "Reset", "Next", "Trigger" })
+    {
+        Instance b;
+        b.plugin->stop_processing (b.plugin);
+        b.plugin->deactivate (b.plugin);
+        const auto pressed = b.id (name);
+        Events press, none;
+        press.param (0, pressed, 1.0);
+        const int flushes = flushRequests, processes = processRequests;
+        b.params->flush (b.plugin, &press.in, nullptr);
+        CHECK (flushRequests == flushes && processRequests == processes);
+        OutEvents room;
+        b.params->flush (b.plugin, &none.in, &room.out);
+        b.params->flush (b.plugin, &none.in, &room.out);
+        CHECK (room.values.size() == 1 && room.count (pressed, 0.0) == 1 && room.all (pressed, 0.0, 0));
+        CHECK (b.plugin->activate (b.plugin, b.rate, 1, 4096));
+        CHECK (b.plugin->start_processing (b.plugin));
+    }
+}
+
+// A value the page set that the host refuses asks to be run again (active) or flushed (inactive), so a host that lets
+// the instrument sleep still hears it; it comes once, recordable, at the next block or flush.
+void testScreenReportRetry()
+{
+    for (const bool active : { true, false })
+    {
+        Instance a;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        std::vector<float> l, r;
+        const auto still = [] (uint64_t) { return stopped; };
+        a.render (128, 128, l, r, still);
+        if (! active)
+        {
+            a.plugin->stop_processing (a.plugin);
+            a.plugin->deactivate (a.plugin);
+        }
+        for (const melodee_screen_input_t e : { melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 },
+                                                 melodee_screen_input_t { MELODEE_SCREEN_PUSH, 0, 0 },
+                                                 melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 } })
+            CHECK (screen->input (a.plugin, &e));
+        const auto rhythm = a.id ("Rhythm 3");
+        const double dialled = a.value ("Rhythm 3");
+        CHECK (dialled == 7.0);
+        OutEvents out;
+        out.rejectedParam = rhythm;
+        const int processBefore = processRequests, flushesBefore = flushRequests;
+        Events none;
+        auto callback = [&] { if (active) a.render (128, 128, l, r, still, {}, &out); else a.params->flush (a.plugin, &none.in, &out.out); };
+        callback();
+        CHECK (active ? processRequests > processBefore : flushRequests > flushesBefore);
+        out.rejectedParam = CLAP_INVALID_ID;
+        callback();
+        callback();
+        CHECK (out.count (rhythm, dialled) == 1 && out.all (rhythm, dialled, 0));
+        if (! active)
+        {
+            CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
+            CHECK (a.plugin->start_processing (a.plugin));
+        }
+    }
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -2321,6 +2529,10 @@ int main (int argc, char** argv)
     testExtremes();
     testVerifiedFixes();
     testKeyChoke();
+    testButtonReleaseRetry();
+    testInactiveButtonRelease();
+    testNullFlushNoLoop();
+    testScreenReportRetry();
     demos (argv[2]);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
