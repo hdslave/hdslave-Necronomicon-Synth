@@ -643,7 +643,7 @@ bool CLAP_ABI wrapStateSave (const clap_plugin_t* p, const clap_ostream_t* strea
     return true;
 }
 
-bool CLAP_ABI wrapStateLoad (const clap_plugin_t* p, const clap_istream_t* stream)
+bool loadDesktopState (const clap_plugin_t* p, const clap_istream_t* stream)
 {
     auto& dp = of (p);
     if (!dp.innerState) return false;
@@ -690,6 +690,26 @@ bool CLAP_ABI wrapStateLoad (const clap_plugin_t* p, const clap_istream_t* strea
     if (ok)
         dp.markAllDirty();
     return ok;
+}
+
+// The host loaded a state (a project, a copied instance, its own preset): every value it holds may have moved, so it
+// is told to read them again (rescan VALUES) on its next main-thread callback, as after a preset the panel loads.
+// The state is not marked dirty: it is the one the host just gave, and it replaces a change still waiting to be
+// reported (a panel preset pick whose callback has not come yet). That is dropped before the load, so a change made
+// after it is kept, and put back if the load fails.
+bool CLAP_ABI wrapStateLoad (const clap_plugin_t* p, const clap_istream_t* stream)
+{
+    auto& dp = of (p);
+    const bool waiting = dp.pendingStateDirty.exchange (false, std::memory_order_acq_rel);
+    if (!loadDesktopState (p, stream))
+    {
+        if (waiting)
+            dp.pendingStateDirty.store (true, std::memory_order_release);
+        return false;
+    }
+    dp.pendingRescanFlags.fetch_or (CLAP_PARAM_RESCAN_VALUES, std::memory_order_acq_rel);
+    scheduleMainThreadFlush (&dp);
+    return true;
 }
 
 const clap_plugin_state_t kWrapStateExt { wrapStateSave, wrapStateLoad };
