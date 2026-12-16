@@ -35,6 +35,9 @@ const bool debug = std::getenv ("NECRONOMICON_DEBUG") != nullptr;
 
 const clap_plugin_entry* entry = nullptr;
 const clap_plugin_factory* factory = nullptr;
+// The SP-16 edition (its version ends in -sp16.N) has the SP-16's page in place of the MPC's: the tests that work
+// the MPC page are skipped, and tests/sp16.cpp works the SP-16's.
+bool sp16Edition = false;
 
 // The host side: log, and what a preset load and a text change tell (counted); the plug-in must cope without the rest.
 int screenRequests = 0, processRequests = 0, flushRequests = 0;
@@ -994,7 +997,7 @@ Played played (const std::vector<float>& l, const std::vector<double>& expect, d
         if (h >= end)
             break;
         ++p.hits;
-        long nearest = 1L << 40;
+        long nearest = std::numeric_limits<long>::max();
         for (double x : expect)
             nearest = std::min (nearest, std::labs (h - (long) std::llround (x)));
         p.worst = std::max (p.worst, nearest);
@@ -2183,6 +2186,7 @@ void testVerifiedFixes()
     }
     // A page press the host slept on for over half a second still fires exactly once, as the same button
     // (Trigger, stopped) sent by the host at the first frame does.
+    if (! sp16Edition)
     {
         auto run = [&] (bool fromPage) {
             Instance a;
@@ -2207,7 +2211,7 @@ void testVerifiedFixes()
     }
     // A page press queued before a CLAP reset or a de-/reactivate does not fire after it (a state or preset
     // load already voids queued presses the same way): the queue that fires above stays silent.
-    for (int mode = 0; mode < 2; ++mode) // 0: reset, 1: de-/reactivate
+    for (int mode = 0; mode < 2 && ! sp16Edition; ++mode) // 0: reset, 1: de-/reactivate
     {
         Instance a;
         a.setup (clickPatch (a, { { "VCA Decay", 0.3 } }));
@@ -2400,6 +2404,8 @@ void testInactiveButtonRelease()
 // for no flush from inside it: a host that answered with another such flush would loop. A flush with a queue sends it.
 void testNullFlushNoLoop()
 {
+    if (! sp16Edition)
+    {
     Instance a;
     const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
     const auto button = a.id ("Trigger"), rhythm = a.id ("Rhythm 3");
@@ -2424,6 +2430,7 @@ void testNullFlushNoLoop()
     CHECK (out.count (button, 0.0) == 1 && out.count (rhythm, dialled) == 1);
     CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
     CHECK (a.plugin->start_processing (a.plugin));
+    }
     // A button pressed in such a flush (inactive, no queue) keeps its release the same way, asking for nothing; the
     // next flush with room sends it, once.
     for (const char* name : { "Reset", "Next", "Trigger" })
@@ -2508,9 +2515,18 @@ int main (int argc, char** argv)
         return 1;
     }
     factory = static_cast<const clap_plugin_factory*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
-    testScreen();
-    testScreenColorClock();
-    testPressWithPlay();
+    sp16Edition = std::strstr (factory->get_plugin_descriptor (factory, 0)->version, "-sp16.") != nullptr;
+    if (sp16Edition)
+    {
+        Instance a;
+        CHECK (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP) == nullptr);
+    }
+    else
+    {
+        testScreen();
+        testScreenColorClock();
+        testPressWithPlay();
+    }
     testDescription();
     testParameters();
     testState();
@@ -2532,7 +2548,7 @@ int main (int argc, char** argv)
     testButtonReleaseRetry();
     testInactiveButtonRelease();
     testNullFlushNoLoop();
-    testScreenReportRetry();
+    if (! sp16Edition) testScreenReportRetry();
     demos (argv[2]);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);

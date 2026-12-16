@@ -2,7 +2,17 @@
 // plays it, and prints the time a block takes here. tools/bench.sh runs it under callgrind for instruction counts
 // (exact and repeatable, unlike timings on a computer that is not the MPC).
 //   bench [worst|typical|stopped] [SECONDS]
+// Built as the SP-16 edition (`make build/sp16/bench`) it plays at 44.1 kHz in 64-frame blocks, each process call
+// between bench_begin and bench_end, where tools/bench-sp16.sh counts its guest instructions under qemu-arm.
 #include "../src/necronomicon.cpp"
+
+#ifdef NECRONOMICON_BENCH_MARKERS
+extern "C" __attribute__ ((noinline)) void bench_begin() { asm volatile (""); }
+extern "C" __attribute__ ((noinline)) void bench_end() { asm volatile (""); }
+#else
+inline void bench_begin() {}
+inline void bench_end() {}
+#endif
 
 #include <chrono>
 #include <string>
@@ -12,8 +22,13 @@ int main (int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "worst";
     const double seconds = argc > 2 ? std::atof (argv[2]) : 10.0;
+#ifdef NECRONOMICON_SP16
+    constexpr double rate = 44100.0;
+    constexpr uint32_t block = 64;
+#else
     constexpr double rate = 48000.0;
     constexpr uint32_t block = 128;
+#endif
 
     static const clap_host host { CLAP_VERSION, nullptr, "bench", "", "", "1", [] (const clap_host*, const char*) -> const void* { return nullptr; },
                                   [] (const clap_host*) {}, [] (const clap_host*) {}, [] (const clap_host*) {} };
@@ -74,7 +89,9 @@ int main (int argc, char** argv)
         p.audio_outputs_count = 1;
         p.in_events = b == 0 ? &first.in : &none.in;
         p.out_events = &out;
+        bench_begin();
         plugin->process (plugin, &p);
+        bench_end();
         sum += left[0];
     }
     const double us = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - t0).count();

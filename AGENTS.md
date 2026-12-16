@@ -18,6 +18,7 @@ Read `../AGENTS.md`, then `../Workflow/plugins.md` and `../Workflow/host-facts.m
 - `./build.sh` builds the plug-in in a Linux arm64 container (image `melodee-builder`, Colima VM `melodee`). It runs `make all test`: the host tests in `tests/host.cpp` and the sound's fingerprint. Pass make targets to run others, for example `./build.sh sanitize` (ASan and UBSan over the host tests).
 - `tools/bench.sh` counts the instructions of a 128-frame block with callgrind. A block is about 4.8 M cycles on one of the MPC's Cortex-A55 cores.
 - Check the build's own exit code: `./build.sh | grep …` hides a failure.
+- **SP-16 edition** (`0.3.1-sp16.1`, the same engine built with `NECRONOMICON_SP16`): `NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview`, then `tools/package-sp16.sh`. Its code (`src/sp16*.h`, `src/ui/sp16_*.h`, the `#ifdef NECRONOMICON_SP16` blocks in `src/necronomicon.cpp`) stays behind the define, so `build/Necronomicon.clap` stays byte-identical; `tests/fingerprint-sp16.txt` holds its sound, `tests/sp16.cpp` its page, `tools/bench-sp16.sh` its cost; README "Build for SP-16".
 
 ## Rules
 

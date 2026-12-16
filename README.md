@@ -17,7 +17,7 @@
 
 ## Annotated control guides
 
-[MPC Sample](docs/control-guides/mpc/README.md)
+[MPC Sample](docs/control-guides/mpc/README.md) · [SP-16 (DriftOS)](docs/control-guides/sp16/README.md)
 
 [![Necronomicon on MPC Sample with callouts for its controls](docs/control-guides/mpc/overview.webp)](docs/control-guides/mpc/README.md)
 
@@ -282,6 +282,84 @@ playing and stopped, the banks with Run on and off) and hashes every output samp
 meant to keep the sound, such as a speed-up, must leave every hash as it is. A change meant to change the sound
 updates them with `make fingerprint-update` (run inside the build image). The hashes hold for Melodee's build image
 and these compiler flags.
+
+## Build for SP-16
+
+Version `0.3.1-sp16.1` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
+with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.1 (the same
+CLAP id), built with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13. In place of
+the MPC page it draws a 780 x 285 touch page of its own and offers twelve encoder pages (`clap.remote-controls`); the
+[control guide](docs/control-guides/sp16/README.md) shows them. **Not yet run on an SP-16, and not listened to:**
+everything below ran in containers and under QEMU.
+
+In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp16plugins checkout for the package:
+
+```sh
+NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.1-sp16.1.zip
+```
+
+- `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
+  -mfloat-abi=softfp`). The MPC build is unchanged: SP-16 code sits behind `NECRONOMICON_SP16`, and
+  `build/Necronomicon.clap` is byte for byte what it was.
+- `make sp16-test` checks its glibc symbol versions (`sp16-check-glibc`), then runs under `qemu-arm -cpu cortex-a9`
+  with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
+  page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
+  `tests/fingerprint-sp16.txt`. That file has its own hashes: the ARM build's arithmetic differs from the MPC's in the
+  last bits, so none of the 50 equals the MPC's.
+- `make sp16-preview` builds a Linux arm64 copy for the DriftOS desktop preview,
+  `build/preview/data/driftos/Plugins/Necronomicon.clap`.
+- The ZIP holds `Plugins/Necronomicon.clap`, and in `PluginDocs/hdslave Necronomicon-docs/` the control guide, the
+  plug-in licence, the third-party notes and every licence text.
+
+`tests/sp16.cpp` loads the built plug-in through CLAP and checks:
+- the encoder pages: twelve, six parameters each, all existing, none twice on a page, every parameter on one, the last
+  two slots empty; the selector turns through them and tells the host each one (`suggest_page`); the older screen
+  API's six knobs follow them; tabs and bank chips pick theirs;
+- every touch control on every page (480): drags up, right, down and left change that parameter alone, the right way,
+  inside one gesture that begins and ends once, and mark the state dirty once; a tap steps a choice and leaves a
+  number alone; Reset, Next and Trigger, and the selector's push, play exactly as the host's own presses at a block's
+  first frame do, and differently from no press;
+- a drag cut short by the page closing (its timer then unregistered) or by a preset load ends its gesture, and
+  nothing of it is sent after; edits a host refuses wait and go out once; a flush with no queue asks for nothing;
+- state saved after page edits loads back the same; values flushed before activation play exactly as the same values
+  loaded from a state;
+- painting: nothing outside the canvas or past a row's width, every pixel opaque; the reported rectangles cover every
+  changed pixel (the host's picture rebuilt from them alone equals the plug-in's surface and a whole repaint, over
+  1,552 frames of playing, touching and turning); every frame asked for changes something; nothing is asked for
+  while closed, while stopped and still, or when a value the page does not show changes; a 390 x 143 canvas and the
+  older 780 x 285 API.
+
+Each group was seen failing on a deliberately broken build: no gesture end, no `mark_dirty`, a close that leaves the
+drag or the timer, a parameter twice on an encoder page, no `suggest_page`, paint past the canvas, a dropped dirty
+rectangle, the playing step left out of what decides a repaint, a paint asked for every block, page values not kept,
+a load that lets the page's unsent values through, a flush not taken at once, a page press dropped, and touches on
+a small canvas not scaled back.
+
+The sp16plugins checker (`sp16plugins-check --unit` and `--zip`, built for ARM) passes with one warning: Reset, Next
+and Trigger spring back to rest (SPEC 6.6 advises against momentary parameters; they stay, since saved projects refer
+to them).
+
+Two things differ from the MPC edition's CLAP layer, both behind the define. On ARMv7 the audio callback sets
+flush-to-zero and round-to-nearest for the block and puts the host's floating-point controls back after. A value
+flushed while the plug-in is inactive reaches the engine at once, as a state or preset loaded while inactive does;
+in the MPC edition it reaches the engine at the first block and eases there from the old value, which the checker's
+state round trip (SPEC 7.1) hears. hdslaveOS never calls that flush.
+
+### SP-16 cost
+
+Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
+`tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`
+built as the SP-16 edition; 4 seconds, 2,756 calls; the same patches as the MPC table above):
+
+| Case | Average | Most in one call |
+|---|---|---|
+| Everything busy (`worst`) | 89,292 | 138,937 |
+| The default pattern with a shorter decay (`typical`) | 56,493 | 135,212 |
+| Stopped | 617 | 8,872 |
+
+These are counts in an emulator, not times on a unit: how many the Cortex-A9 retires a cycle, cache misses and the
+page's own drawing are not in them, and the bench links the code into a program rather than loading the `.clap`.
 
 ## Install
 

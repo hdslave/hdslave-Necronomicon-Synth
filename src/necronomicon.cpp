@@ -1,7 +1,13 @@
 // Necronomicon: a polyrhythmic subharmonic synthesizer as a CLAP plug-in, made for the Akai MPC Sample.
 // This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which cuts the
 // block at each event so every change lands on its frame. The sound and the sequencers are in engine.h.
+// Built with NECRONOMICON_SP16 it is the SP-16 edition: the same engine, parameters, presets and state, with the
+// SP-16's page (sp16.h, sp16_clap.h) in place of the MPC's.
+#ifdef NECRONOMICON_SP16
+#include "sp16.h"
+#else
 #include "screen.h"
+#endif
 #include "engine.h"
 #include "params.h"
 #include "presets.h"
@@ -58,9 +64,26 @@ struct Plugin
     float applied[paramCount] {};
     Engine engine;
     bool active = false;
+#ifdef NECRONOMICON_SP16
+    const sixteen_host_screen_t* display = nullptr;
+    const clap_host_remote_controls* remote = nullptr;
+    const clap_host_timer_support* timers = nullptr;
+    const clap_host_state* hostState = nullptr;
+    clap_id timer = CLAP_INVALID_ID;
+    sp16::Editor editor;
+    sp16::Edits edits;
+    std::atomic<bool> visible { false }, paintPending { false };
+    // The parameters the page shows (one bit a table row, from the main thread), and those the host moved since the
+    // last look (owned by process/flush, as valuesMoved): only a shown one asks for a paint.
+    std::atomic<uint64_t> visibleBits { 0 };
+    uint64_t movedBits = 0;
+#else
     const melodee_screen_host_t* hostScreen = nullptr;
+#endif
     const clap_host_params* hostParams = nullptr;
+#ifndef NECRONOMICON_SP16
     Screen screen;
+#endif
     std::atomic<uint64_t> position { 0 }, outgoing { 0 };
     std::atomic<int> colorStep { 0 };
     bool valuesMoved = false; // owned by process/flush
@@ -91,6 +114,27 @@ constexpr uint64_t buttonBits = [] {
     return bits;
 }();
 
+#ifdef NECRONOMICON_SP16
+void textMoved (Plugin& p);
+#include "sp16_clap.h"
+
+void repaint (Plugin& p) { askPaint (p); }
+
+// The sequencers moved, or the host moved a value the page shows, or the unrouted wheels' colours turned: ask for a
+// paint (any thread; a closed page asks for nothing).
+void publishScreen (Plugin& p, bool colorsMoved = false)
+{
+    const uint64_t pos = p.engine.screenPosition();
+    const bool moved = pos != p.position.load (std::memory_order_relaxed);
+    if (moved) p.position.store (pos, std::memory_order_release);
+    bool unrouted = false;
+    for (int g = 0; colorsMoved && g < 4 && ! unrouted; ++g)
+        unrouted = p.applied[paramIndex (sp16::rhythmId (g, 1))] < 0.5f && p.applied[paramIndex (sp16::rhythmId (g, 2))] < 0.5f;
+    if (moved || unrouted || (p.movedBits & p.visibleBits.load (std::memory_order_relaxed)) != 0) askPaint (p);
+    p.valuesMoved = false;
+    p.movedBits = 0;
+}
+#else
 void repaint (Plugin& p, uint32_t flags = 0)
 {
     if (p.hostScreen && p.hostScreen->redraw) p.hostScreen->redraw (p.host, flags);
@@ -105,6 +149,7 @@ void publishScreen (Plugin& p, bool colorsMoved = false)
     if (moved || p.valuesMoved || colorsMoved) repaint (p);
     p.valuesMoved = false;
 }
+#endif
 
 // A report the host refused waits for its next callback: ask for one, since a host may not run a sleeping instrument.
 void askToReport (Plugin& p)
@@ -264,6 +309,9 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 break;
             }
             p.valuesMoved |= value != p.applied[index];
+#ifdef NECRONOMICON_SP16
+            if (value != p.applied[index]) p.movedBits |= uint64_t (1) << index;
+#endif
             if (info.id == ParamId::seqOct && value != p.applied[index])
                 textMoved (p);
             p.values[index].store (value, std::memory_order_relaxed);
@@ -312,6 +360,9 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
+#ifdef NECRONOMICON_SP16
+    p.edits.send (p.host, in, out);
+#endif
     tellHost (p, out);
     const uint32_t count = in ? in->size (in) : 0;
     for (uint32_t i = 0; i < count; ++i)
@@ -342,8 +393,17 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 if (paramTable[index].id == ParamId::seqOct && value != p.values[index].load (std::memory_order_relaxed))
                     textMoved (p);
                 p.valuesMoved = true;
+#ifdef NECRONOMICON_SP16
+                p.movedBits |= uint64_t (1) << index;
+#endif
                 p.values[index].store (value, std::memory_order_relaxed);
                 p.mainChanged.store (true, std::memory_order_release);
+#ifdef NECRONOMICON_SP16
+                // The engine takes it now, as it takes a state or preset loaded while inactive: the next activation
+                // starts from it (smoothing, dividers and gate settled) instead of easing to it from the old value,
+                // so values set before activation sound as the same values loaded from a state (SPEC 7.1).
+                p.applied[index] = value, p.engine.set (paramTable[index].id, value);
+#endif
             }
         }
     }
@@ -390,6 +450,10 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
 // Every value at once, from the main thread (a state or a preset loaded).
 void setAll (Plugin& p, const float* values)
 {
+#ifdef NECRONOMICON_SP16
+    finishEdit (p, false); // the load takes the place of a drag: its gesture ends, its values not yet sent are dropped
+    p.edits.generation.fetch_add (1, std::memory_order_release);
+#endif
     p.generation.fetch_add (1, std::memory_order_release);
     p.outgoing.fetch_and (buttonBits, std::memory_order_acq_rel); // the page's edits give way; a release still waits
     for (uint32_t i = 0; i < paramCount; ++i)
@@ -515,7 +579,11 @@ bool pluginInit (const clap_plugin* plugin)
         p.engine.set (paramTable[i].id, paramTable[i].def);
     }
     (void) padsJson();
+#ifdef NECRONOMICON_SP16
+    initEditor (p);
+#else
     p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
+#endif
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
     return true;
 }
@@ -553,7 +621,17 @@ void pluginReset (const clap_plugin* plugin)
 // Denormals: flush them to zero for the block (the filter and envelopes decay into them), as the FPU had it after.
 struct FlushDenormals
 {
-#if defined(__aarch64__)
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+    // The SP-16's VFP: flush to zero and round to nearest for the block, the caller's FPSCR back after it, so the
+    // output does not depend on how the host left them (a test under qemu-arm included).
+    uint32_t saved;
+    FlushDenormals()
+    {
+        asm volatile ("vmrs %0, fpscr" : "=r"(saved));
+        asm volatile ("vmsr fpscr, %0" ::"r"((saved | (1u << 24)) & ~(3u << 22)));
+    }
+    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved)); }
+#elif defined(__aarch64__)
     uint64_t saved;
     FlushDenormals() { asm volatile ("mrs %0, fpcr" : "=r"(saved)); asm volatile ("msr fpcr, %0" ::"r"(saved | (1ull << 24))); }
     ~FlushDenormals() { asm volatile ("msr fpcr, %0" ::"r"(saved)); }
@@ -584,6 +662,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     const uint32_t frames = process->frames_count;
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 1)
         return CLAP_PROCESS_ERROR;
+#ifdef NECRONOMICON_SP16
+    p.edits.send (p.host, process->in_events, process->out_events);
+#endif
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
 
@@ -643,7 +724,11 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end
         handle (p, in->get (in, next), process->out_events, lastFrame);
     bool colorsMoved = false;
+#ifdef NECRONOMICON_SP16
+    if (p.display && process->transport && (process->transport->flags & CLAP_TRANSPORT_IS_PLAYING))
+#else
     if (p.hostScreen && process->transport && (process->transport->flags & CLAP_TRANSPORT_IS_PLAYING))
+#endif
     {
         const int step = wheelColorStep (*process->transport, p.engine.ownPosition());
         colorsMoved = step != p.colorStep.load (std::memory_order_relaxed);
@@ -655,6 +740,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     return CLAP_PROCESS_CONTINUE;
 }
 
+#ifndef NECRONOMICON_SP16
 bool screenDraw (const void* plugin, const melodee_screen_frame_t* c)
 {
     if (!plugin || !c || !c->pixels || c->area != MELODEE_SCREEN_PAGE || c->width != hdui::width || c->height != hdui::height || c->stride < c->width || c->stride > INT32_MAX)
@@ -710,10 +796,18 @@ void screenControls (const void* plugin, uint32_t ids[3])
     of (static_cast<const clap_plugin*> (plugin)).screen.knobs (ids);
 }
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
+#endif
 
 const void* pluginExtension (const clap_plugin*, const char* id)
 {
+#ifdef NECRONOMICON_SP16
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN) == 0) return &screen2;
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &screen1;
+    if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0) return &remoteControls;
+    if (std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerSupport;
+#else
     if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0) return &screenExtension;
+#endif
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &stateExtension;
     if (std::strcmp (id, CLAP_EXT_AUDIO_PORTS) == 0) return &audioExtension;
@@ -726,6 +820,10 @@ const void* pluginExtension (const clap_plugin*, const char* id)
 void pluginMainThread (const clap_plugin* plugin)
 {
     auto& p = of (plugin);
+#ifdef NECRONOMICON_SP16
+    // The page's edits the host refused wait for another flush or block.
+    if (p.edits.read.load (std::memory_order_acquire) != p.edits.written.load (std::memory_order_relaxed)) wakeEditor (p);
+#endif
     if (! p.textChanged.exchange (false, std::memory_order_acquire))
         return;
     if (const auto* hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS)))

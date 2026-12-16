@@ -6,6 +6,12 @@
 #                   tests/fingerprint.txt)
 #   make bench      build/bench: renders a busy pattern; tools/bench.sh counts its instructions
 #   make sanitize   the unit and host tests against a build with AddressSanitizer and UBSan
+# The SP-16 edition (in the sp16-toolchain image: NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh sp16-test):
+#   make sp16                    build/Necronomicon-sp16.clap, for the Pioneer TORAIZ SP-16 (ARMv7, Cortex-A9)
+#   make sp16-test               its glibc check, then under qemu-arm the engine's checks, the host tests, the SP-16
+#                                page's tests (captures in build/sp16/) and the fingerprint (tests/fingerprint-sp16.txt)
+#   make sp16-preview            an arm64 Linux copy for the DriftOS desktop preview
+#   make sp16-fingerprint-update the SP-16 hashes after a change meant to change the sound
 CXX ?= g++
 OUT := build
 WARN := -Wall -Wextra -Werror
@@ -65,6 +71,62 @@ sanitize: $(ART) $(SOURCES) $(HEADERS) tests/host.cpp tests/unit.cpp tests/wav.h
 	$(CXX) -std=c++17 $(SAN) $(WARN) -Ithird_party/clap/include tests/host.cpp -ldl -o $(OUT)/san/host
 	$(OUT)/san/unit
 	$(OUT)/san/host $(OUT)/san/Necronomicon.clap $(OUT)/san
+
+# The SP-16 edition: the same sources with NECRONOMICON_SP16, built for the unit's Cortex-A9 (softfp, NEON) with
+# sp16plugins 0.2's toolchain. Test programs carry libstdc++ and libgcc and run under qemu-arm on the unit's libraries.
+SP16_VERSION := 0.3.1-sp16.1
+SP16_CXX ?= arm-linux-gnueabi-g++
+SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
+SP16_FLAGS := -DNECRONOMICON_SP16 -DNECRONOMICON_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
+SP16_HEADERS := $(HEADERS) $(ART) $(wildcard third_party/sp16plugins/sixteen/*.h)
+SP16_RUN ?= qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot
+SP16_TEST_FLAGS := -std=c++17 -O2 $(WARN) -Wno-psabi -Ithird_party/clap/include
+SP16_STATIC := -static-libstdc++ -static-libgcc
+
+.PHONY: sp16 sp16-test sp16-preview sp16-fingerprint-update
+sp16: $(OUT)/Necronomicon-sp16.clap
+sp16-preview: $(OUT)/preview/data/driftos/Plugins/Necronomicon.clap
+
+$(OUT)/Necronomicon-sp16.clap: $(SOURCES) $(SP16_HEADERS) src/exports.map Makefile
+	@mkdir -p $(OUT)
+	$(SP16_CXX) $(subst $(OPT),$(SP16_OPT),$(CXXFLAGS)) $(SP16_FLAGS) $(SOURCES) $(LDFLAGS) -o $@
+
+$(OUT)/preview/data/driftos/Plugins/Necronomicon.clap: $(SOURCES) $(SP16_HEADERS) src/exports.map Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SP16_FLAGS) $(SOURCES) $(LDFLAGS) -o $@
+
+$(OUT)/sp16-unit: tests/unit.cpp $(HEADERS) Makefile
+	@mkdir -p $(OUT)
+	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -Isrc tests/unit.cpp $(SP16_STATIC) -o $@
+
+$(OUT)/sp16-host: tests/host.cpp tests/wav.h src/melodee_screen.h Makefile
+	@mkdir -p $(OUT)
+	$(SP16_CXX) $(SP16_TEST_FLAGS) tests/host.cpp $(SP16_STATIC) -ldl -o $@
+
+$(OUT)/sp16-panel: tests/sp16.cpp tests/png.h $(SP16_HEADERS) Makefile
+	@mkdir -p $(OUT)
+	$(SP16_CXX) $(SP16_TEST_FLAGS) -Ithird_party/sp16plugins -Isrc -I$(OUT)/ui tests/sp16.cpp $(SP16_STATIC) -ldl -o $@
+
+$(OUT)/sp16-fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h Makefile
+	@mkdir -p $(OUT)
+	$(SP16_CXX) $(SP16_TEST_FLAGS) tests/fingerprint.cpp $(SP16_STATIC) -ldl -o $@
+
+sp16-test: $(OUT)/Necronomicon-sp16.clap $(OUT)/sp16-unit $(OUT)/sp16-host $(OUT)/sp16-panel $(OUT)/sp16-fingerprint
+	@mkdir -p $(OUT)/sp16
+	sp16-check-glibc $(OUT)/Necronomicon-sp16.clap
+	$(SP16_RUN) $(OUT)/sp16-unit
+	$(SP16_RUN) $(OUT)/sp16-host $(OUT)/Necronomicon-sp16.clap $(OUT)/sp16
+	$(SP16_RUN) $(OUT)/sp16-panel $(OUT)/Necronomicon-sp16.clap $(OUT)/sp16
+	$(SP16_RUN) $(OUT)/sp16-fingerprint $(OUT)/Necronomicon-sp16.clap tests/fingerprint-sp16.txt > $(OUT)/sp16/fingerprint.log
+
+# The bench as the SP-16 edition, at fixed addresses for tools/bench-sp16.sh's markers.
+$(OUT)/sp16/bench: $(ART) tests/bench.cpp $(SOURCES) $(SP16_HEADERS) Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie -DNECRONOMICON_BENCH_MARKERS $(SP16_FLAGS) \
+		-Ithird_party/clap/include -Isrc -I$(OUT)/ui tests/bench.cpp $(SP16_STATIC) -o $@
+
+sp16-fingerprint-update: $(OUT)/Necronomicon-sp16.clap $(OUT)/sp16-fingerprint
+	$(SP16_RUN) $(OUT)/sp16-fingerprint $(OUT)/Necronomicon-sp16.clap > tests/fingerprint-sp16.txt
 
 $(OUT)/bench: $(ART) tests/bench.cpp $(SOURCES) $(HEADERS) Makefile
 	@mkdir -p $(OUT)

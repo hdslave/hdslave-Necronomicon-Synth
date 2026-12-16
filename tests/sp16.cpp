@@ -1,0 +1,872 @@
+// The SP-16 edition's page against a small host, through the built .clap only (the page plan, sp16_layout.h, says
+// where the controls are): the encoder pages, the selector, every touch control's drag and tap, gestures and
+// mark_dirty, a drag cut short (page closed, preset loaded), state, the dirty rectangles against whole paints, what
+// asks for a paint, a small canvas, the older screen API, and the panel captures (PNG, in OUT_FOLDER).
+//   sp16 Necronomicon-sp16.clap OUT_FOLDER
+#include "../src/sp16_layout.h"
+#include "png.h"
+
+#include <clap/clap.h>
+#include <sixteen/screen.h>
+#include <sixteen/screen-v1.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace necronomicon;
+namespace L = necronomicon::sp16;
+namespace I = necronomicon::ParamId;
+int checks = 0, failures = 0;
+#define CHECK(c) do { ++checks; if (! (c)) { ++failures; std::printf ("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define REQUIRE(c) do { ++checks; if (! (c)) { std::printf ("FAIL %s:%d  %s (stopping)\n", __FILE__, __LINE__, #c); std::exit (1); } } while (0)
+
+const clap_plugin_factory* factory = nullptr;
+std::string out;
+
+// The host: what the plug-in asks of it, counted.
+int paints = 0, wakes = 0, flushes = 0, callbacks = 0, marks = 0, timers = 0, textRescans = 0;
+bool offerTimers = true;
+clap_id suggested = CLAP_INVALID_ID;
+const void* extension (const clap_host*, const char* id)
+{
+    static const clap_host_remote_controls remote { [] (const clap_host*) {}, [] (const clap_host*, clap_id page) { suggested = page; } };
+    static const clap_host_params params { [] (const clap_host*, clap_param_rescan_flags f) { textRescans += (f & CLAP_PARAM_RESCAN_TEXT) != 0; },
+                                           [] (const clap_host*, clap_id, clap_param_clear_flags) {}, [] (const clap_host*) { ++flushes; } };
+    static const clap_host_state state { [] (const clap_host*) { ++marks; } };
+    static const sixteen_host_screen_t display { sizeof display, SIXTEEN_SCREEN_VERSION, [] (const void*) { ++paints; } };
+    static const clap_host_timer_support timer {
+        [] (const clap_host*, uint32_t ms, clap_id* t) { CHECK (ms > 0 && timers == 0); *t = 42; ++timers; return true; },
+        [] (const clap_host*, clap_id t) { CHECK (t == 42 && timers == 1); --timers; return true; }
+    };
+    if (! std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS)) return &remote;
+    if (! std::strcmp (id, CLAP_EXT_PARAMS)) return &params;
+    if (! std::strcmp (id, CLAP_EXT_STATE)) return &state;
+    if (! std::strcmp (id, SIXTEEN_EXT_SCREEN_HOST)) return &display;
+    if (! std::strcmp (id, CLAP_EXT_TIMER_SUPPORT)) return offerTimers ? &timer : nullptr;
+    return nullptr;
+}
+const clap_host host { CLAP_VERSION, nullptr, "Necronomicon SP-16 test", "tests", "", "1", extension,
+                       [] (const clap_host*) {}, [] (const clap_host*) { ++wakes; }, [] (const clap_host*) { ++callbacks; } };
+
+struct Inputs
+{
+    std::vector<const clap_event_header*> list;
+    clap_input_events in { this, [] (const clap_input_events* e) { return (uint32_t) static_cast<const Inputs*> (e->ctx)->list.size(); },
+                           [] (const clap_input_events* e, uint32_t i) { return static_cast<const Inputs*> (e->ctx)->list[i]; } };
+};
+
+// What the plug-in sends: each gesture must open before its values and close once; `room` events, then refusals.
+struct Output
+{
+    std::set<clap_id> open;
+    std::vector<clap_id> changes, began, ended;
+    int loose = 0; // values outside a gesture
+    unsigned room = 100000;
+    clap_output_events events { this, [] (const clap_output_events* o, const clap_event_header* e) {
+        auto& self = *static_cast<Output*> (o->ctx);
+        if (! self.room) return false;
+        --self.room;
+        CHECK (e->time == 0 && e->space_id == CLAP_CORE_EVENT_SPACE_ID);
+        if (e->type == CLAP_EVENT_PARAM_VALUE)
+        {
+            const auto& v = *reinterpret_cast<const clap_event_param_value*> (e);
+            CHECK (v.note_id == -1 && v.key == -1 && v.channel == -1 && v.port_index == -1);
+            if (! self.open.count (v.param_id)) ++self.loose;
+            self.changes.push_back (v.param_id);
+        }
+        else if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || e->type == CLAP_EVENT_PARAM_GESTURE_END)
+        {
+            const auto id = reinterpret_cast<const clap_event_param_gesture*> (e)->param_id;
+            if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) { CHECK (self.open.insert (id).second); self.began.push_back (id); }
+            else { CHECK (self.open.erase (id) == 1); self.ended.push_back (id); }
+        }
+        else CHECK (! "an unexpected output event");
+        return true;
+    } };
+    void clear() { changes.clear(), began.clear(), ended.clear(); }
+};
+
+struct Host
+{
+    const clap_plugin* p = nullptr;
+    const clap_plugin_params* params = nullptr;
+    const clap_plugin_state* state = nullptr;
+    const sixteen_plugin_screen_t* screen = nullptr;
+    const sixteen_plugin_screen_v1_t* legacy = nullptr;
+    const clap_plugin_remote_controls* pages = nullptr;
+    const clap_plugin_timer_support* timer = nullptr;
+    Output output;
+    std::vector<float> left;
+    double beats = 0;
+    bool playing = false;
+
+    explicit Host (bool activate = true)
+    {
+        p = factory->create_plugin (factory, &host, "com.hdslave.necronomicon");
+        REQUIRE (p && p->init (p));
+        params = static_cast<const clap_plugin_params*> (p->get_extension (p, CLAP_EXT_PARAMS));
+        state = static_cast<const clap_plugin_state*> (p->get_extension (p, CLAP_EXT_STATE));
+        screen = static_cast<const sixteen_plugin_screen_t*> (p->get_extension (p, SIXTEEN_EXT_SCREEN));
+        legacy = static_cast<const sixteen_plugin_screen_v1_t*> (p->get_extension (p, SIXTEEN_EXT_SCREEN_V1));
+        pages = static_cast<const clap_plugin_remote_controls*> (p->get_extension (p, CLAP_EXT_REMOTE_CONTROLS));
+        timer = static_cast<const clap_plugin_timer_support*> (p->get_extension (p, CLAP_EXT_TIMER_SUPPORT));
+        REQUIRE (params && state && screen && legacy && pages && timer);
+        REQUIRE (screen->struct_size == sizeof (sixteen_plugin_screen_t) && screen->version == SIXTEEN_SCREEN_VERSION);
+        if (activate) start();
+    }
+    void start() { REQUIRE (p->activate (p, 44100, 1, 64) && p->start_processing (p)); }
+    ~Host()
+    {
+        p->stop_processing (p);
+        p->deactivate (p);
+        p->destroy (p);
+    }
+    double get (clap_id id)
+    {
+        double v = -99;
+        CHECK (params->get_value (p, id, &v));
+        return v;
+    }
+    std::vector<double> all()
+    {
+        std::vector<double> v;
+        for (uint32_t i = 0; i < paramCount; ++i) v.push_back (get (paramTable[i].id));
+        return v;
+    }
+    // A value from the host, as a flush between blocks.
+    void set (clap_id id, double value)
+    {
+        clap_event_param_value v {};
+        v.header = { sizeof v, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        v.note_id = v.port_index = v.key = v.channel = -1;
+        v.param_id = id;
+        v.value = value;
+        Inputs input;
+        input.list.push_back (&v.header);
+        params->flush (p, &input.in, &output.events);
+    }
+    bool preset (const char* key)
+    {
+        auto* load = static_cast<const clap_plugin_preset_load*> (p->get_extension (p, CLAP_EXT_PRESET_LOAD));
+        return load && load->from_location (p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, key);
+    }
+    // One block at 120 BPM in 4/4, playing or not; returns its peak.
+    float block (uint32_t n = 64, const clap_event_header* event = nullptr)
+    {
+        Inputs input;
+        if (event) input.list.push_back (event);
+        float l[64] {}, r[64] {};
+        float* channels[] = { l, r };
+        clap_audio_buffer port {};
+        port.data32 = channels;
+        port.channel_count = 2;
+        clap_event_transport t {};
+        t.header = { sizeof t, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };
+        t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+                | (playing ? uint32_t (CLAP_TRANSPORT_IS_PLAYING) : 0u);
+        t.tempo = 120;
+        t.tsig_num = t.tsig_denom = 4;
+        t.song_pos_beats = std::llround (beats * CLAP_BEATTIME_FACTOR);
+        t.bar_number = int32_t (beats / 4);
+        t.bar_start = std::llround (std::floor (beats / 4) * 4 * CLAP_BEATTIME_FACTOR);
+        clap_process run {};
+        run.frames_count = n;
+        run.transport = &t;
+        run.audio_outputs = &port;
+        run.audio_outputs_count = 1;
+        run.in_events = &input.in;
+        run.out_events = &output.events;
+        CHECK (p->process (p, &run) == CLAP_PROCESS_CONTINUE);
+        float peak = 0;
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            CHECK (std::isfinite (l[i]) && l[i] == r[i]);
+            peak = std::max (peak, std::fabs (l[i]));
+        }
+        left.insert (left.end(), l, l + n);
+        if (playing) beats += n * 2.0 / 44100.0;
+        return peak;
+    }
+    bool down (int x, int y) { return screen->touch (p, SIXTEEN_TOUCH_DOWN, x, y); }
+    bool move (int x, int y) { return screen->touch (p, SIXTEEN_TOUCH_MOVE, x, y); }
+    bool up (int x, int y) { return screen->touch (p, SIXTEEN_TOUCH_UP, x, y); }
+    // A tap counts by its touch: a lift that changes nothing more is not consumed.
+    bool tap (int x, int y)
+    {
+        const bool taken = down (x, y);
+        up (x, y);
+        return taken;
+    }
+    // The page the host was last told about.
+    int page() const
+    {
+        for (int i = 0; i < L::pageCount; ++i)
+            if (suggested == L::pageId (i)) return i;
+        return -1;
+    }
+    void go (int target)
+    {
+        for (int i = 0; i < L::pageCount && page() != target; ++i) CHECK (screen->selector_turn (p, 1));
+        REQUIRE (page() == target);
+    }
+};
+
+struct Surface
+{
+    int w, h, stride;
+    std::vector<uint32_t> pixels;
+    sixteen_screen_surface_t s;
+    Surface (int width = 780, int height = 285, int extra = 7)
+        : w (width), h (height), stride (width + extra), pixels (size_t (stride) * height, 0x12345678u),
+          s { sizeof s, SIXTEEN_SCREEN_VERSION, pixels.data(), uint16_t (width), uint16_t (height), uint16_t (stride), 0, 0 } {}
+    uint32_t at (int x, int y) const { return pixels[size_t (y) * stride + x]; }
+    // Nothing past each row's width (the host's), every pixel opaque.
+    bool clean() const
+    {
+        for (int y = 0; y < h; ++y)
+        {
+            for (int x = 0; x < w; ++x)
+                if (at (x, y) >> 24 != 255) return false;
+            for (int x = w; x < stride; ++x)
+                if (at (x, y) != 0x12345678u) return false;
+        }
+        return true;
+    }
+};
+
+L::Zone center (const L::Zone& z, int& x, int& y)
+{
+    x = z.r.x + z.r.w / 2;
+    y = z.r.y + z.r.h / 2;
+    return z;
+}
+
+std::vector<L::Zone> zonesOf (int page)
+{
+    L::Zone z[L::maxZones];
+    const int n = L::zones (page, z);
+    return { z, z + n };
+}
+
+// The remote-control pages: twelve, each six parameters that exist and differ, two empty slots; every parameter on
+// one; ids unique; the older API's six knobs follow the page the selector picks.
+void testPages()
+{
+    Host h;
+    const uint32_t count = h.pages->count (h.p);
+    CHECK (count == uint32_t (L::pageCount) && count == 12);
+    std::set<clap_id> all, ids;
+    clap_remote_controls_page page {};
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        REQUIRE (h.pages->get (h.p, i, &page));
+        CHECK (ids.insert (page.page_id).second && page.page_id == L::pageId (int (i)));
+        CHECK (page.page_name[0] && page.section_name[0] && ! page.is_for_preset);
+        std::set<clap_id> here;
+        for (int k = 0; k < 6; ++k)
+        {
+            CHECK (paramIndex (page.param_ids[k]) >= 0);
+            CHECK (here.insert (page.param_ids[k]).second);
+            all.insert (page.param_ids[k]);
+        }
+        CHECK (page.param_ids[6] == CLAP_INVALID_ID && page.param_ids[7] == CLAP_INVALID_ID);
+        // No brand or instrument names where a player reads.
+        for (const char* banned : { "Moog", "Subharmonicon", "Pioneer", "TORAIZ", "Akai", "MPC" })
+            CHECK (! std::strstr (page.page_name, banned) && ! std::strstr (page.section_name, banned));
+    }
+    CHECK (! h.pages->get (h.p, count, &page) && all.size() == paramCount);
+
+    h.screen->on_open (h.p, 780, 285);
+    CHECK (timers == 1 && suggested == L::pageId (0));
+    for (int step = 1; step <= 2 * L::pageCount; ++step)
+    {
+        CHECK (h.screen->selector_turn (h.p, 1) && h.page() == step % L::pageCount);
+        uint32_t knobs[6] {};
+        char title[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE] {};
+        CHECK (h.legacy->knobs (h.p, knobs, title) && std::strlen (title) > 0);
+        REQUIRE (h.pages->get (h.p, uint32_t (h.page()), &page));
+        CHECK (std::equal (knobs, knobs + 6, page.param_ids));
+    }
+    CHECK (h.screen->selector_turn (h.p, -1) && h.page() == L::pageCount - 1);
+    CHECK (h.screen->selector_turn (h.p, 13) && h.page() == 0);
+    CHECK (! h.screen->selector_turn (h.p, 0));
+    // Tabs pick their first page, then the one last used; a bank chip picks its page.
+    const auto zones = zonesOf (0);
+    for (const auto& z : zones)
+        if (z.kind == L::ZoneKind::tab)
+        {
+            int x, y;
+            center (z, x, y);
+            CHECK (h.tap (x, y) && L::pages[h.page()].tab == z.index);
+        }
+    h.go (3);
+    for (const auto& z : zonesOf (3))
+        if (z.kind == L::ZoneKind::bank)
+        {
+            int x, y;
+            center (z, x, y);
+            CHECK (h.tap (x, y) && h.page() == z.index);
+        }
+    h.go (0);
+    const L::Rect seqTab = L::tabRect (1);
+    CHECK (h.tap (seqTab.x + 10, seqTab.y + 10) && h.page() == 5); // SEQ remembers ROUTE
+    // Nothing above sends a value.
+    h.block();
+    CHECK (h.output.changes.empty() && h.output.began.empty());
+    h.screen->on_close (h.p);
+    CHECK (timers == 0);
+    std::printf ("%u pages cover all %u parameters; the selector, tabs, banks and the older API's knobs follow them.\n", count, paramCount);
+}
+
+// One four-way stroke on a control: the value moves during the drag the right way and stays; exactly that parameter
+// changes, in one gesture, and the state is marked dirty once.
+void strokes (Host& h, const L::Zone& z, int page)
+{
+    const auto& info = paramTable[paramIndex (z.id)];
+    int x, y;
+    center (z, x, y);
+    const int failed = failures;
+    struct Stroke { int dx, dy; };
+    for (const auto d : { Stroke { 0, -16 }, Stroke { 16, 0 }, Stroke { 0, 16 }, Stroke { -16, 0 } })
+    {
+        const bool increase = d.dx > 0 || d.dy < 0;
+        h.go (page);
+        h.set (z.id, increase ? info.min : info.max);
+        h.block();
+        h.output.clear();
+        const auto before = h.all();
+        const int dirty = marks;
+        CHECK (h.down (x, y) && h.get (z.id) == before[size_t (paramIndex (z.id))]);
+        CHECK (h.move (x + d.dx, y + d.dy));
+        const double moved = h.get (z.id);
+        CHECK (increase ? moved > info.min : moved < info.max);
+        h.block();
+        CHECK (h.output.open.size() == 1 && h.output.open.count (z.id));
+        CHECK (h.up (x + d.dx, y + d.dy));
+        h.block();
+        CHECK (h.get (z.id) == moved && h.output.open.empty() && h.output.loose == 0);
+        CHECK (h.output.began == std::vector<clap_id> { z.id } && h.output.ended == std::vector<clap_id> { z.id });
+        CHECK (! h.output.changes.empty());
+        for (auto id : h.output.changes) CHECK (id == z.id);
+        CHECK (marks == dirty + 1);
+        auto after = h.all();
+        after[size_t (paramIndex (z.id))] = before[size_t (paramIndex (z.id))];
+        CHECK (after == before);
+        if (failures != failed) { std::printf ("  (control %s on page %d, stroke %+d %+d)\n", L::shortNames[z.id], page, d.dx, d.dy); return; }
+    }
+}
+
+void testControls()
+{
+    Host h;
+    h.screen->on_open (h.p, 780, 285);
+    std::set<clap_id> dragged, pressed;
+    int controls = 0;
+    for (int page = 0; page < L::pageCount; ++page)
+    {
+        h.go (page);
+        for (const auto& z : zonesOf (page))
+        {
+            if (z.kind != L::ZoneKind::param) continue;
+            ++controls;
+            if (paramTable[paramIndex (z.id)].kind == Kind::button)
+            {
+                // A press: no value, no gesture (the button acts in the next block).
+                int x, y;
+                center (z, x, y);
+                h.output.clear();
+                CHECK (h.down (x, y) && h.move (x, y - 20) && h.up (x, y - 20));
+                h.block();
+                CHECK (h.output.changes.empty() && h.output.began.empty());
+                pressed.insert (z.id);
+                continue;
+            }
+            strokes (h, z, page);
+            dragged.insert (z.id);
+        }
+    }
+    CHECK (pressed.size() == 3 && dragged.size() + pressed.size() == paramCount);
+
+    // Taps: a choice steps round (in a gesture of its own); a number stays as it is and sends nothing.
+    for (int page = 0; page < L::pageCount; ++page)
+        for (const auto& z : zonesOf (page))
+        {
+            if (z.kind != L::ZoneKind::param) continue;
+            const auto& info = paramTable[paramIndex (z.id)];
+            if (info.kind == Kind::button) continue;
+            h.go (page);
+            int x, y;
+            center (z, x, y);
+            const double was = h.get (z.id);
+            h.output.clear();
+            const int dirty = marks;
+            CHECK (h.down (x, y) && h.move (x + 3, y - 3) && h.up (x + 3, y - 3)); // inside the dead zone
+            h.block();
+            if (info.kind == Kind::choice)
+            {
+                CHECK (h.get (z.id) == (was >= info.max ? info.min : was + 1));
+                CHECK (h.output.began.size() == 1 && h.output.changes == std::vector<clap_id> { z.id } && marks == dirty + 1);
+            }
+            else
+                CHECK (h.get (z.id) == was && h.output.changes.empty() && h.output.began.empty() && marks == dirty);
+        }
+    h.screen->on_close (h.p);
+    std::printf ("%d touch controls on %d pages: four-way drags on %zu parameters and taps passed; %zu buttons press.\n",
+                 controls, L::pageCount, dragged.size(), pressed.size());
+}
+
+// The CLOCK page's buttons and the selector's push act as the host's own presses at the first frame do (the same
+// audio), and change what plays (against no press at all).
+void testPresses()
+{
+    struct Press { int slot; clap_id id; };
+    for (const auto press : { Press { 3, I::reset }, Press { 4, I::next }, Press { 5, I::trigger }, Press { -1, I::trigger } })
+    {
+        Host page, host, none;
+        for (Host* x : { &page, &host, &none })
+        {
+            CHECK (x->preset ("polyrhythm-bass"));
+            x->playing = press.id != I::trigger; // Trigger is heard stopped, Reset and Next playing
+            for (int i = 0; i < 200; ++i) x->block();
+        }
+        page.screen->on_open (page.p, 780, 285);
+        page.go (2);
+        if (press.slot < 0) CHECK (page.screen->selector_push (page.p));
+        else
+        {
+            const L::Rect r = L::regionRect (L::rCard + press.slot);
+            CHECK (page.tap (r.x + 20, r.y + 20));
+        }
+        clap_event_param_value v {};
+        v.header = { sizeof v, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        v.note_id = v.port_index = v.key = v.channel = -1;
+        v.param_id = press.id;
+        v.value = 1;
+        page.block();
+        host.block (64, &v.header);
+        none.block();
+        for (int i = 0; i < 700; ++i) page.block(), host.block(), none.block();
+        CHECK (page.left == host.left && page.left != none.left);
+        page.screen->on_close (page.p);
+    }
+    std::puts ("Reset, Next and Trigger from the page, and the selector's push, play as the host's presses do.");
+}
+
+// A drag cut short: the page closing or a preset loading ends its gesture; a value not yet sent gives way to the
+// preset's; a stray move or lift after it does nothing.
+void testInterrupted()
+{
+    Host h;
+    h.screen->on_open (h.p, 780, 285);
+    const L::Rect card = L::regionRect (L::rCard);
+    const clap_id rhythm1 = L::pages[0].ids[0];
+    CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y - 30));
+    CHECK (h.get (rhythm1) != 4);
+    h.output.room = 1;
+    h.block();
+    CHECK (h.output.open.size() == 1);
+    const int dirty = marks;
+    h.screen->on_close (h.p);
+    CHECK (timers == 0 && marks == dirty + 1);
+    h.output.room = 1000;
+    h.block();
+    CHECK (h.output.open.empty() && h.output.loose == 0);
+    CHECK (! h.move (card.x + 70, card.y) && ! h.up (card.x + 70, card.y));
+    h.block();
+    CHECK (h.output.open.empty());
+
+    h.screen->on_open (h.p, 780, 285);
+    h.go (0);
+    h.output.clear();
+    CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y - 60));
+    CHECK (h.preset ("sub-arp"));
+    const double loaded = h.get (rhythm1);
+    h.block();
+    CHECK (h.output.open.empty() && h.get (rhythm1) == loaded);
+    for (auto id : h.output.changes) CHECK (id != rhythm1); // the page's value gave way to the preset's
+    CHECK (! h.up (card.x + 70, card.y - 60));
+    h.block();
+    CHECK (h.get (rhythm1) == loaded && h.output.open.empty());
+    h.screen->on_close (h.p);
+    std::puts ("A drag ends with the page closing or a preset loading, and nothing of it is sent after.");
+}
+
+// Edits the host refuses wait (active: a callback asks again; inactive, no queue at all: nothing is asked, so a
+// host answering with another empty flush cannot loop) and go out once, in order.
+void testRetry()
+{
+    for (const bool active : { true, false })
+    {
+        Host h;
+        if (! active) h.p->stop_processing (h.p), h.p->deactivate (h.p);
+        h.screen->on_open (h.p, 780, 285);
+        const L::Rect card = L::regionRect (L::rCard + 3);
+        const clap_id rhythm2 = L::pages[0].ids[3];
+        CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y + 12) && h.up (card.x + 70, card.y + 12));
+        const double dialled = h.get (rhythm2);
+        CHECK (dialled == 4);
+        Inputs none;
+        const int asked = callbacks;
+        h.params->flush (h.p, &none.in, nullptr);
+        h.params->flush (h.p, &none.in, nullptr);
+        CHECK (callbacks == asked);
+        h.output.room = 1;
+        if (active) h.block(); else h.params->flush (h.p, &none.in, &h.output.events);
+        CHECK (callbacks == asked + 1 && h.output.open.size() == 1);
+        h.output.room = 1000;
+        if (active) h.block(); else h.params->flush (h.p, &none.in, &h.output.events);
+        if (active) h.block(); else h.params->flush (h.p, &none.in, &h.output.events);
+        CHECK (h.output.changes == std::vector<clap_id> { rhythm2 } && h.output.open.empty() && h.output.began.size() == 1);
+        h.screen->on_close (h.p);
+        if (! active) CHECK (h.p->activate (h.p, 44100, 1, 64) && h.p->start_processing (h.p));
+    }
+    std::puts ("Refused edits wait, ask again only with a queue, and go out once.");
+}
+
+// What the page sets is saved and loads back the same, in a fresh instance.
+void testState()
+{
+    struct Buffer
+    {
+        std::vector<char> bytes;
+        size_t at = 0;
+        clap_ostream out { this, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
+            auto& b = *static_cast<Buffer*> (s->ctx);
+            b.bytes.insert (b.bytes.end(), static_cast<const char*> (d), static_cast<const char*> (d) + n);
+            return int64_t (n);
+        } };
+        clap_istream in { this, [] (const clap_istream* s, void* d, uint64_t n) -> int64_t {
+            auto& b = *static_cast<Buffer*> (s->ctx);
+            const size_t k = std::min<size_t> (n, b.bytes.size() - b.at);
+            std::memcpy (d, b.bytes.data() + b.at, k);
+            b.at += k;
+            return int64_t (k);
+        } };
+    };
+    Host a;
+    a.screen->on_open (a.p, 780, 285);
+    for (int page : { 3, 6, 10 })
+    {
+        a.go (page);
+        for (int slot = 0; slot < 6; ++slot)
+        {
+            const L::Rect r = L::regionRect (L::rCard + slot);
+            CHECK (a.down (r.x + 70, r.y + 24) && a.move (r.x + 70 + 5 * slot + 9, r.y + 24) && a.up (r.x + 70 + 5 * slot + 9, r.y + 24));
+        }
+    }
+    a.block();
+    a.screen->on_close (a.p);
+    Buffer saved;
+    CHECK (a.state->save (a.p, &saved.out) && saved.bytes.size() == 12 + 8 * paramCount);
+    CHECK (std::memcmp (saved.bytes.data(), "NECR", 4) == 0);
+    Host b;
+    CHECK (b.state->load (b.p, &saved.in));
+    CHECK (a.all() == b.all());
+    Host fresh;
+    CHECK (fresh.all() != a.all());
+    std::puts ("State saved after page edits loads back the same.");
+}
+
+// Values a host sets before activation (a flush) sound as the same values loaded from a state do: the engine takes
+// both at once, so neither eases from the defaults when it starts.
+void testFlushedLikeState()
+{
+    struct Buffer
+    {
+        std::vector<char> bytes;
+        size_t at = 0;
+        clap_ostream out { this, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
+            auto& b = *static_cast<Buffer*> (s->ctx);
+            b.bytes.insert (b.bytes.end(), static_cast<const char*> (d), static_cast<const char*> (d) + n);
+            return int64_t (n);
+        } };
+        clap_istream in { this, [] (const clap_istream* s, void* d, uint64_t n) -> int64_t {
+            auto& b = *static_cast<Buffer*> (s->ctx);
+            const size_t k = std::min<size_t> (n, b.bytes.size() - b.at);
+            std::memcpy (d, b.bytes.data() + b.at, k);
+            b.at += k;
+            return int64_t (k);
+        } };
+    } saved;
+    Host flushed (false), loaded (false);
+    std::vector<clap_event_param_value> values;
+    for (uint32_t i = 0; i < paramCount; ++i)
+    {
+        const auto& info = paramTable[i];
+        if (info.kind == Kind::button) continue;
+        clap_event_param_value v {};
+        v.header = { sizeof v, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        v.note_id = v.port_index = v.key = v.channel = -1;
+        v.param_id = info.id;
+        v.value = info.kind == Kind::continuous ? info.def + 0.37 * ((info.max > info.def ? info.max : info.min) - info.def)
+                                                : (info.def + 1 <= info.max ? info.def + 1 : info.def - 1);
+        values.push_back (v);
+    }
+    Inputs input;
+    for (auto& v : values) input.list.push_back (&v.header);
+    flushed.params->flush (flushed.p, &input.in, &flushed.output.events);
+    CHECK (flushed.state->save (flushed.p, &saved.out) && loaded.state->load (loaded.p, &saved.in));
+    for (Host* h : { &flushed, &loaded })
+    {
+        h->start();
+        h->playing = true;
+        for (int i = 0; i < 1100; ++i) h->block();
+    }
+    CHECK (flushed.left == loaded.left);
+    float peak = 0;
+    for (float x : flushed.left) peak = std::max (peak, std::fabs (x));
+    CHECK (peak > 0.01f);
+    std::puts ("Values flushed before activation play as the same values loaded from a state.");
+}
+
+// Reconstructs the host's picture from the reported rectangles only; it must equal the plug-in's surface (nothing
+// changed outside them) and a whole paint from scratch (each region shows the state).
+struct Painter
+{
+    Host& h;
+    Surface surface, shown, whole;
+    std::vector<int> counts;
+    explicit Painter (Host& host) : h (host), surface (780, 285, 0), shown (780, 285, 0), whole (780, 285, 0) {}
+    uint32_t frame (uint32_t now)
+    {
+        surface.s.now_ms = now;
+        sixteen_screen_rect_t rects[SIXTEEN_SCREEN_MAX_DIRTY] {};
+        const uint32_t n = h.screen->render (h.p, &surface.s, false, rects, SIXTEEN_SCREEN_MAX_DIRTY);
+        CHECK (n <= SIXTEEN_SCREEN_MAX_DIRTY);
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const auto& r = rects[i];
+            CHECK (r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x + r.width <= 780 && r.y + r.height <= 285);
+            for (int y = r.y; y < r.y + r.height; ++y)
+                std::copy_n (&surface.pixels[size_t (y) * 780 + size_t (r.x)], r.width, &shown.pixels[size_t (y) * 780 + size_t (r.x)]);
+        }
+        CHECK (surface.pixels == shown.pixels);
+        sixteen_screen_rect_t rect {};
+        CHECK (h.screen->render (h.p, &whole.s, true, &rect, 1) == 1 && rect.width == 780 && rect.height == 285);
+        CHECK (whole.pixels == shown.pixels);
+        if (whole.pixels != shown.pixels)
+        {
+            int count = 0;
+            for (int y = 0; y < 285 && count < 5; ++y)
+                for (int x = 0; x < 780 && count < 5; ++x)
+                    if (whole.at (x, y) != shown.at (x, y)) std::printf ("  differs at %d,%d\n", x, y), ++count;
+        }
+        CHECK (h.screen->render (h.p, &surface.s, false, rects, SIXTEEN_SCREEN_MAX_DIRTY) == 0); // the same again: nothing
+        counts.push_back (int (n));
+        return n;
+    }
+};
+
+void testPainting()
+{
+    Host h;
+    h.preset ("polyrhythm-bass");
+    // Not open: nothing is asked for.
+    const int closed = paints;
+    h.playing = true;
+    for (int i = 0; i < 300; ++i) h.block();
+    h.set (I::rhythm1, 9);
+    CHECK (paints == closed);
+
+    h.screen->on_open (h.p, 780, 285);
+    Surface first;
+    sixteen_screen_rect_t rect {};
+    CHECK (h.screen->render (h.p, &first.s, true, nullptr, 0) == 0 && h.screen->render (h.p, &first.s, true, &rect, 0) == 0);
+    CHECK (first.pixels[0] == 0x12345678u);
+    CHECK (h.screen->render (h.p, &first.s, true, &rect, 1) == 1 && rect.x == 0 && rect.y == 0 && rect.width == 780 && rect.height == 285);
+    CHECK (first.clean());
+
+    Painter paint (h);
+    sixteen_screen_rect_t full {};
+    CHECK (h.screen->render (h.p, &paint.surface.s, true, &full, 1) == 1);
+    paint.shown.pixels = paint.surface.pixels;
+    uint32_t now = 1000;
+    // Playing: every ask is for a picture that changed; the clock's flare runs out on the timer.
+    int asked = 0, unchanged = 0;
+    for (int i = 0; i < 1400; ++i)
+    {
+        const int before = paints;
+        h.block();
+        if (i % 7 == 0 && h.p) // a UI tick: the timer, then a frame if one was asked for
+        {
+            now += 40;
+            h.timer->on_timer (h.p, 42);
+        }
+        if (paints != before)
+        {
+            ++asked;
+            unchanged += paint.frame (now) == 0;
+        }
+    }
+    CHECK (asked > 20 && unchanged == 0);
+    // Stopped, all still: no asks. A value the page does not show asks for nothing either; one it shows does.
+    h.playing = false;
+    for (int i = 0; i < 50; ++i) h.block(), h.timer->on_timer (h.p, 42);
+    paint.frame (now += 40);
+    for (int i = 0; i < 50; ++i) h.block(), h.timer->on_timer (h.p, 42);
+    int before = paints;
+    for (int i = 0; i < 50; ++i) h.block(), h.timer->on_timer (h.p, 42);
+    CHECK (paints == before);
+    h.go (0);
+    paint.frame (now += 40);
+    before = paints;
+    h.set (I::vcaDecay, 0.2);
+    h.block();
+    CHECK (paints == before);
+    h.set (I::rhythm3, 11);
+    h.block();
+    CHECK (paints > before && paint.frame (now += 40) > 0);
+    // Touch, the selector and loads, each followed by a frame.
+    for (int page = 0; page < L::pageCount; ++page)
+    {
+        CHECK (h.screen->selector_turn (h.p, 1));
+        CHECK (paint.frame (now += 40) > 0);
+        for (const auto& z : zonesOf (h.page()))
+        {
+            if (z.kind != L::ZoneKind::param) continue;
+            int x, y;
+            center (z, x, y);
+            CHECK (h.down (x, y));
+            paint.frame (now += 5);
+            CHECK (h.move (x, y - 30));
+            paint.frame (now += 5);
+            CHECK (h.up (x, y - 30));
+            paint.frame (now += 5);
+        }
+    }
+    CHECK (h.preset ("pwm-pad"));
+    CHECK (paint.frame (now += 40) > 0);
+    h.screen->on_close (h.p);
+
+    // A host without timers: no flare, and still every ask is for a changed picture.
+    offerTimers = false;
+    {
+        Host k;
+        k.preset ("polyrhythm-bass");
+        k.screen->on_open (k.p, 780, 285);
+        CHECK (timers == 0);
+        Painter q (k);
+        CHECK (k.screen->render (k.p, &q.surface.s, true, &full, 1) == 1);
+        q.shown.pixels = q.surface.pixels;
+        k.playing = true;
+        int frames = 0, still = 0;
+        for (int i = 0; i < 1400; ++i)
+        {
+            const int was = paints;
+            k.block();
+            if (paints != was) ++frames, still += q.frame (now += 20) == 0;
+        }
+        CHECK (frames > 10 && still == 0);
+        k.screen->on_close (k.p);
+    }
+    offerTimers = true;
+    std::printf ("%d frames while playing, touching and turning: rectangles cover every change, asks only for changes.\n", int (paint.counts.size()));
+}
+
+// A smaller canvas shows the whole page scaled and maps touches back; the older API paints 780 x 285.
+void testCanvasSizes()
+{
+    Host h;
+    h.screen->on_open (h.p, 390, 143);
+    Surface small (390, 143);
+    sixteen_screen_rect_t rect {};
+    CHECK (h.screen->render (h.p, &small.s, true, &rect, 4) == 1 && rect.width == 390 && rect.height == 143);
+    CHECK (small.clean());
+    CHECK (h.screen->render (h.p, &small.s, false, &rect, 4) == 0);
+    const L::Rect card = L::regionRect (L::rCard);
+    const int x = (card.x + 70) / 2, y = (card.y + 24) / 2;
+    const double was = h.get (L::pages[0].ids[0]);
+    CHECK (h.down (x, y) && h.move (x, y - 8) && h.up (x, y - 8));
+    CHECK (h.get (L::pages[0].ids[0]) == was + 1);
+    CHECK (h.screen->render (h.p, &small.s, false, &rect, 4) == 1 && rect.width == 390);
+    CHECK (writePng ((out + "/small.png").c_str(), small.pixels.data(), 390, 143, small.stride));
+    h.screen->on_close (h.p);
+
+    h.legacy->on_open (h.p);
+    CHECK (timers == 1);
+    std::vector<uint32_t> pixels (790 * 285, 0x12345678u);
+    sixteen_screen_surface_v1_t v1 { pixels.data(), 780, 285, 790, 0 };
+    CHECK (h.legacy->render (h.p, &v1, true) && ! h.legacy->render (h.p, &v1, false));
+    for (int row = 0; row < 285; ++row)
+        for (int i = 780; i < 790; ++i) CHECK (pixels[size_t (row) * 790 + size_t (i)] == 0x12345678u);
+    h.legacy->on_close (h.p);
+    CHECK (timers == 0);
+    std::puts ("A 390 x 143 canvas and the older 780 x 285 API paint inside their canvas.");
+}
+
+// The panel captures for the control guide, while a preset plays.
+void captures()
+{
+    Host h;
+    h.preset ("polyrhythm-bass");
+    h.screen->on_open (h.p, 780, 285);
+    h.playing = true;
+    for (int i = 0; i < 1500; ++i) h.block();
+    Surface s;
+    sixteen_screen_rect_t rect {};
+    auto shot = [&] (int page, const char* name) {
+        h.go (page);
+        CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1 && s.clean());
+        CHECK (writePng ((out + "/" + name + ".png").c_str(), s.pixels.data(), 780, 285, s.stride));
+    };
+    shot (0, "rhythm");
+    shot (2, "clock");
+    shot (3, "seq");
+    shot (5, "route");
+    shot (6, "vco");
+    shot (8, "tune");
+    shot (9, "mix");
+    shot (10, "filter");
+    shot (11, "amp");
+    // A drag in progress: the held control lit.
+    h.go (6);
+    const L::Rect card = L::regionRect (L::rCard);
+    CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y + 4));
+    CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1);
+    CHECK (writePng ((out + "/drag.png").c_str(), s.pixels.data(), 780, 285, s.stride));
+    CHECK (h.up (card.x + 70, card.y + 4));
+    h.screen->on_close (h.p);
+}
+} // namespace
+
+int main (int argc, char** argv)
+{
+    if (argc != 3)
+    {
+        std::fprintf (stderr, "usage: sp16 Necronomicon-sp16.clap OUT_FOLDER\n");
+        return 2;
+    }
+    out = argv[2];
+    void* lib = dlopen (argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (! lib)
+    {
+        std::printf ("FAIL dlopen: %s\n", dlerror());
+        return 1;
+    }
+    const auto* entry = static_cast<const clap_plugin_entry*> (dlsym (lib, "clap_entry"));
+    REQUIRE (entry && entry->init (argv[1]));
+    factory = static_cast<const clap_plugin_factory*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
+    REQUIRE (factory && std::strstr (factory->get_plugin_descriptor (factory, 0)->version, "-sp16."));
+    testPages();
+    testControls();
+    testPresses();
+    testInterrupted();
+    testRetry();
+    testState();
+    testFlushedLikeState();
+    testPainting();
+    testCanvasSizes();
+    captures();
+    entry->deinit();
+    std::printf ("sp16: %d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}
