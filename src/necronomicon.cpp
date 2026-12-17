@@ -398,12 +398,11 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 #endif
                 p.values[index].store (value, std::memory_order_relaxed);
                 p.mainChanged.store (true, std::memory_order_release);
-#ifdef NECRONOMICON_SP16
                 // The engine takes it now, as it takes a state or preset loaded while inactive: the next activation
                 // starts from it (smoothing, dividers and gate settled) instead of easing to it from the old value,
-                // so values set before activation sound as the same values loaded from a state (SPEC 7.1).
+                // so values set before activation sound as the same values loaded from a state (both editions since
+                // 0.3.2; hdslaveOS never calls this flush).
                 p.applied[index] = value, p.engine.set (paramTable[index].id, value);
-#endif
             }
         }
     }

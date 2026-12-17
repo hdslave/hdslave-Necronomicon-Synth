@@ -6,7 +6,7 @@ generators, counting the host's clock, move the sequencers.
 
 ![The page while a pattern plays: rhythm wheels, sequencers, oscillators and the encoder cards](rhythm.png)
 
-Version 0.3.1-sp16.1. It has the same sound, parameters, presets and saved state as Necronomicon's other editions.
+Version 0.3.2-sp16.1. It has the same sound, parameters, presets and saved state as Necronomicon's other editions.
 It has not yet been run on the unit.
 
 ## Start playing

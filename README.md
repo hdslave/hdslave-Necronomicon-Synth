@@ -285,8 +285,8 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.1-sp16.1` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
-with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.1 (the same
+Version `0.3.2-sp16.1` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
+with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.2 (the same
 CLAP id), built with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13. In place of
 the MPC page it draws a 780 x 285 touch page of its own and offers twelve encoder pages (`clap.remote-controls`); the
 [control guide](docs/control-guides/sp16/README.md) shows them. **Not yet run on an SP-16, and not listened to:**
@@ -296,7 +296,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.1-sp16.1.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.2-sp16.1.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -340,11 +340,11 @@ The sp16plugins checker (`sp16plugins-check --unit` and `--zip`, built for ARM) 
 and Trigger spring back to rest (SPEC 6.6 advises against momentary parameters; they stay, since saved projects refer
 to them).
 
-Two things differ from the MPC edition's CLAP layer, both behind the define. On ARMv7 the audio callback sets
-flush-to-zero and round-to-nearest for the block and puts the host's floating-point controls back after. A value
-flushed while the plug-in is inactive reaches the engine at once, as a state or preset loaded while inactive does;
-in the MPC edition it reaches the engine at the first block and eases there from the old value, which the checker's
-state round trip (SPEC 7.1) hears. hdslaveOS never calls that flush.
+One thing differs from the MPC edition's CLAP layer, behind the define: on ARMv7 the audio callback sets flush-to-zero
+and round-to-nearest for the block and puts the host's floating-point controls back after. A value flushed while the
+plug-in is inactive reaches the engine at once, as a state or preset loaded while inactive does, in both editions since
+0.3.2 (up to 0.3.1 the MPC edition eased to it at the first block, which the checker's state round trip, SPEC 7.1,
+hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
@@ -367,4 +367,4 @@ Copy `build/Necronomicon.clap` to `Melodee/Plugins/hdslave/hdslave Necronomicon.
 card's folder), then pick it on an empty track: Stage, Plugin, hdslave, hdslave Necronomicon. It needs only libc and libm, glibc 2.35 or
 newer (the MPC has 2.39); the build is about 1.2 MB.
 
-Version 0.3.1 (reports a host refuses are kept and sent again, and a button pressed while inactive reports its release; 0 of 50 fingerprints moved) passed the Linux host tests above. hdslaveOS and Melodee accept every report and never call the parameter flush, so on the MPC nothing changes: this is for desktop and other CLAP hosts. Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed them too. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.
+Version 0.3.2 (a value a host flushes while the plug-in is inactive reaches the engine at once, as the same value loaded from a state does, where 0.3.1 eased to it at the first block) passed the Linux host tests above; hdslaveOS never calls that flush, so on the MPC nothing changes. Version 0.3.1 (reports a host refuses are kept and sent again, and a button pressed while inactive reports its release; 0 of 50 fingerprints moved) passed the Linux host tests above. hdslaveOS and Melodee accept every report and never call the parameter flush, so on the MPC nothing changes: this is for desktop and other CLAP hosts. Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed them too. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.

@@ -2366,6 +2366,58 @@ void testButtonReleaseRetry()
 // A button pressed through a flush while inactive does nothing, then or later, and reports itself released as it does
 // when active, so the host's copy never stays pressed. Refused, the release asks for a flush and comes at the next
 // one. A value under 0.5 is no press and reports nothing.
+// Values a host sets while the plug-in is inactive (a flush) sound as the same values loaded from a state: the engine
+// takes both at once, so neither eases from the old values when it starts. Up to 0.3.1 the MPC edition eased to flushed
+// values at the first block. Every continuous parameter moves 37 % of the way from its default towards an end.
+void testFlushedLikeState()
+{
+    std::vector<float> heard[2], right;
+    std::vector<uint8_t> saved;
+    for (int loaded = 0; loaded < 2; ++loaded)
+    {
+        Instance a;
+        a.plugin->stop_processing (a.plugin);
+        a.plugin->deactivate (a.plugin);
+        if (! loaded)
+        {
+            Events set;
+            for (uint32_t i = 0; i < a.params->count (a.plugin); ++i)
+            {
+                clap_param_info info {};
+                CHECK (a.params->get_info (a.plugin, i, &info));
+                if (info.flags & CLAP_PARAM_IS_STEPPED) continue;
+                const double end = info.max_value > info.default_value ? info.max_value : info.min_value;
+                set.param (0, info.id, info.default_value + 0.37 * (end - info.default_value));
+            }
+            OutEvents out;
+            a.params->flush (a.plugin, &set.in, &out.out);
+            clap_ostream os { &saved, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
+                auto* v = static_cast<std::vector<uint8_t>*> (s->ctx);
+                v->insert (v->end(), (const uint8_t*) d, (const uint8_t*) d + n);
+                return (int64_t) n;
+            } };
+            CHECK (a.state->save (a.plugin, &os) && saved.size() > 8);
+        }
+        else
+        {
+            struct Reader { const std::vector<uint8_t>* v; size_t at; } reader { &saved, 0 };
+            clap_istream is { &reader, [] (const clap_istream* s, void* to, uint64_t n) -> int64_t {
+                auto* rd = static_cast<Reader*> (s->ctx);
+                const size_t k = std::min<size_t> ((size_t) n, rd->v->size() - rd->at);
+                std::memcpy (to, rd->v->data() + rd->at, k);
+                rd->at += k;
+                return (int64_t) k;
+            } };
+            CHECK (a.state->load (a.plugin, &is));
+        }
+        CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
+        CHECK (a.plugin->start_processing (a.plugin));
+        a.render (128 * 1100, 128, heard[loaded], right, playingFromTop);
+    }
+    CHECK (anySound (heard[0]) && heard[0] == heard[1]);
+    if (heard[0] != heard[1]) std::printf ("  values flushed while inactive eased in, unlike the same values loaded\n");
+}
+
 void testInactiveButtonRelease()
 {
     for (const char* name : { "Reset", "Next", "Trigger" })
@@ -2547,6 +2599,7 @@ int main (int argc, char** argv)
     testKeyChoke();
     testButtonReleaseRetry();
     testInactiveButtonRelease();
+    testFlushedLikeState();
     testNullFlushNoLoop();
     if (! sp16Edition) testScreenReportRetry();
     demos (argv[2]);
