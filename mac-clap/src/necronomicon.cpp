@@ -325,6 +325,11 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
                 p.valuesMoved = true;
                 p.values[index].store (value, std::memory_order_relaxed);
                 p.mainChanged.store (true, std::memory_order_release);
+                // The engine takes it now, as it takes a state or preset loaded while inactive: the next activation
+                // starts from it (smoothing, dividers and gate settled) instead of easing to it from the old value,
+                // so values set before activation sound as the same values loaded from a state (0.1.8, as in the MPC
+                // and SP-16 editions).
+                p.applied[index] = value, p.engine.set (paramTable[index].id, value);
             }
         }
     }

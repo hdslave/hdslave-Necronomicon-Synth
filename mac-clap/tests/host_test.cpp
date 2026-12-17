@@ -503,6 +503,108 @@ bool testReportRetry (const clap_plugin_entry_t* entry, const clap_plugin_entry_
     return ok;
 }
 
+// Values set while inactive (0.1.8) ---------------------------------------------------------------------------
+// Values a host flushes while the plug-in is inactive sound as the same values loaded from a state: the engine takes
+// both at once, so neither eases from the old values when it starts (as tests/host.cpp's testFlushedLikeState checks
+// in the MPC build). Every continuous parameter moves 37 % of the way from its default towards an end; one instance
+// takes them by a flush, a second loads the first's saved state, and both play 1,100 blocks of 128 frames at 48 kHz
+// and 120 BPM from the top, which must be the same bit for bit.
+struct Bytes
+{
+    std::vector<uint8_t> data;
+    size_t at = 0;
+    static int64_t CLAP_ABI write (const clap_ostream_t* s, const void* d, uint64_t n)
+    {
+        auto& self = *static_cast<Bytes*> (s->ctx);
+        self.data.insert (self.data.end(), static_cast<const uint8_t*> (d), static_cast<const uint8_t*> (d) + n);
+        return int64_t (n);
+    }
+    static int64_t CLAP_ABI read (const clap_istream_t* s, void* to, uint64_t n)
+    {
+        auto& self = *static_cast<Bytes*> (s->ctx);
+        const size_t k = std::min<size_t> (size_t (n), self.data.size() - self.at);
+        std::memcpy (to, self.data.data() + self.at, k);
+        self.at += k;
+        return int64_t (k);
+    }
+};
+
+bool playFromTop (RetryInstance& a, std::vector<float>& heard)
+{
+    heard.clear();
+    float left[128] {}, right[128] {};
+    float* outs[2] = { left, right };
+    clap_audio_buffer_t buffer { outs, nullptr, 2, 0, 0 };
+    ParamIn none;
+    RetryOut out;
+    for (uint64_t at = 0; at < 128 * 1100; at += 128)
+    {
+        clap_event_transport_t tr {};
+        tr.header = { sizeof (tr), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };
+        tr.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_IS_PLAYING;
+        tr.tempo = 120.0;
+        tr.song_pos_beats = clap_beattime (std::llround (double (at) * 120.0 / 60.0 / 48000.0 * double (CLAP_BEATTIME_FACTOR)));
+        clap_process_t proc {};
+        proc.steady_time = int64_t (at);
+        proc.frames_count = 128;
+        proc.transport = &tr;
+        proc.audio_outputs = &buffer;
+        proc.audio_outputs_count = 1;
+        proc.in_events = &none.list;
+        proc.out_events = &out.list;
+        if (a.plug->process (a.plug, &proc) == CLAP_PROCESS_ERROR) return false;
+        heard.insert (heard.end(), left, left + 128);
+        heard.insert (heard.end(), right, right + 128);
+    }
+    return true;
+}
+
+bool testFlushedLikeState (const clap_plugin_entry_t* entry)
+{
+    std::vector<float> heard[2];
+    Bytes saved;
+    for (int loaded = 0; loaded < 2; ++loaded)
+    {
+        RetryInstance a (entry);
+        if (!retryCheck (a.ok(), "flushed values:", "no instance")) return false;
+        a.deactivate();
+        const auto* state = static_cast<const clap_plugin_state_t*> (a.plug->get_extension (a.plug, CLAP_EXT_STATE));
+        if (!retryCheck (state != nullptr, "flushed values:", "no state extension")) return false;
+        if (!loaded)
+        {
+            ParamIn set;
+            for (uint32_t i = 0; i < a.params->count (a.plug); ++i)
+            {
+                clap_param_info_t info {};
+                if (!a.params->get_info (a.plug, i, &info) || (info.flags & CLAP_PARAM_IS_STEPPED)) continue;
+                const double end = info.max_value > info.default_value ? info.max_value : info.min_value;
+                set.add (0, info.id, info.default_value + 0.37 * (end - info.default_value));
+            }
+            if (!retryCheck (set.events.size() > 8, "flushed values:", "too few continuous parameters")) return false;
+            RetryOut out;
+            a.params->flush (a.plug, &set.list, &out.list);
+            clap_ostream_t os { &saved, Bytes::write };
+            if (!retryCheck (state->save (a.plug, &os) && saved.data.size() > 8, "flushed values:", "state save")) return false;
+        }
+        else
+        {
+            clap_istream_t is { &saved, Bytes::read };
+            if (!retryCheck (state->load (a.plug, &is), "flushed values:", "state load")) return false;
+        }
+        a.activate();
+        if (!retryCheck (a.active && playFromTop (a, heard[loaded]), "flushed values:", "playing")) return false;
+    }
+    bool sound = false;
+    for (float x : heard[0]) sound = sound || std::fabs (x) > 1e-4f;
+    size_t first = 0;
+    while (first < heard[0].size() && std::memcmp (&heard[0][first], &heard[1][first], sizeof (float)) == 0) ++first;
+    char detail[160];
+    std::snprintf (detail, sizeof detail, "sound %d, first differing sample %zu of %zu (block %zu)", int (sound), first,
+                   heard[0].size(), first / 256);
+    return retryCheck (sound && first == heard[0].size(), "values flushed while inactive eased in, unlike the same values loaded:",
+                       detail);
+}
+
 bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 {
     std::string baseName;
@@ -731,8 +833,12 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     // 6. Reports the host refuses, and an inactive host's flushes
     const bool retried = testReportRetry (entry, innerEntry);
     if (retried) std::printf ("PASS  %-22s  refused reports kept and resent, inactive button releases\n", desc->name);
+
+    // 7. Values flushed while inactive sound as the same values loaded from a state
+    const bool flushed = retried && testFlushedLikeState (entry);
+    if (flushed) std::printf ("PASS  %-22s  values flushed while inactive play as the same values loaded\n", desc->name);
     entry->deinit();
-    if (!retried) return false;
+    if (!retried || !flushed) return false;
 
 #ifdef _WIN32
     FreeLibrary (lib);
