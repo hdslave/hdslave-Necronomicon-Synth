@@ -743,6 +743,11 @@ void testPainting()
             paint.frame (now += 5);
         }
     }
+    // Several inputs between two frames: the selector goes round backwards a detent at a time, back to the page
+    // shown. Each tab now remembers its first page instead of its last, and the frame shows the dots moved.
+    const int shownPage = h.page();
+    for (int i = 0; i < L::pageCount; ++i) CHECK (h.screen->selector_turn (h.p, -1));
+    CHECK (h.page() == shownPage && paint.frame (now += 40) > 0);
     CHECK (h.preset ("pwm-pad"));
     CHECK (paint.frame (now += 40) > 0);
     h.screen->on_close (h.p);

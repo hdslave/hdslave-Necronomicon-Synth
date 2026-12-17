@@ -451,8 +451,10 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
 void setAll (Plugin& p, const float* values)
 {
 #ifdef NECRONOMICON_SP16
-    finishEdit (p, false); // the load takes the place of a drag: its gesture ends, its values not yet sent are dropped
+    // The load takes the place of a drag: its values not yet sent are dropped, then its gesture ends (ending it asks
+    // for a flush, which must not send them).
     p.edits.generation.fetch_add (1, std::memory_order_release);
+    finishEdit (p, false);
 #endif
     p.generation.fetch_add (1, std::memory_order_release);
     p.outgoing.fetch_and (buttonBits, std::memory_order_acq_rel); // the page's edits give way; a release still waits

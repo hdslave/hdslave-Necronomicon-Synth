@@ -272,7 +272,10 @@ private:
         if (r == rStatus)
             for (uint32_t id : { I::clockDiv, I::rhythmLogic, I::run }) k.value (v[id]);
         else if (r == rTabs)
+        {
             k.add (uint64_t (page));
+            for (int t = 0; t < tabCount; ++t) k.add (uint64_t (remembered[t])); // each tab's lit dot
+        }
         else if (r >= rWheel && r < rVco)
         {
             const int g = r - rWheel;
