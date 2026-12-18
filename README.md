@@ -285,7 +285,7 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.2-sp16.2` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
+Version `0.3.2-sp16.3` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
 with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.2 (the same
 CLAP id), built with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13. In place of
 the MPC page it draws a 780 x 285 touch page of its own and offers twelve encoder pages (`clap.remote-controls`); the
@@ -296,7 +296,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.2-sp16.2.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.2-sp16.3.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon

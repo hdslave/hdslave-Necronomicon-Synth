@@ -119,6 +119,7 @@ const clap_plugin_timer_support timerSupport {
 
 void closeScreen (const void* raw)
 {
+    if (raw == nullptr) return;
     auto& p = instance (raw);
     p.visible.store (false, std::memory_order_release);
     finishEdit (p);
@@ -129,6 +130,7 @@ void closeScreen (const void* raw)
 
 void openScreen (const void* raw, uint16_t w, uint16_t h)
 {
+    if (raw == nullptr) return;
     auto& p = instance (raw);
     if (p.visible.load (std::memory_order_acquire)) closeScreen (raw);
     p.editor.open (w, h, p.position.load (std::memory_order_acquire));
@@ -144,7 +146,7 @@ void openScreen (const void* raw, uint16_t w, uint16_t h)
 
 uint32_t renderScreen (const void* raw, const sixteen_screen_surface_t* s, bool force, sixteen_screen_rect_t* rects, uint32_t maxRects)
 {
-    if (! s || s->struct_size < sizeof (*s) || s->version < SIXTEEN_SCREEN_VERSION || ! s->pixels || ! rects || ! maxRects
+    if (raw == nullptr || ! s || s->struct_size < sizeof (*s) || s->version < SIXTEEN_SCREEN_VERSION || ! s->pixels || ! rects || ! maxRects
         || s->stride < s->width || s->width < 1 || s->height < 1)
         return 0;
     auto& p = instance (raw);
@@ -157,7 +159,7 @@ uint32_t renderScreen (const void* raw, const sixteen_screen_surface_t* s, bool 
 
 bool turn (const void* raw, int32_t delta)
 {
-    if (! delta) return false;
+    if (raw == nullptr || ! delta) return false;
     auto& p = instance (raw);
     finishEdit (p);
     selectPage (p, int (((p.editor.page + (delta % sp16::pageCount)) % sp16::pageCount + sp16::pageCount) % sp16::pageCount));
@@ -165,10 +167,11 @@ bool turn (const void* raw, int32_t delta)
 }
 
 // The selector's push is the panel's Trigger: both EGs, to hear the patch.
-bool pushSelector (const void* raw) { return queuePress (instance (raw), ParamId::trigger); }
+bool pushSelector (const void* raw) { return raw != nullptr && queuePress (instance (raw), ParamId::trigger); }
 
 bool touch (const void* raw, int32_t phase, int32_t sx, int32_t sy)
 {
+    if (raw == nullptr) return false;
     auto& p = instance (raw);
     auto& ed = p.editor;
     if (! ed.w || ! ed.h || phase < SIXTEEN_TOUCH_DOWN || phase > SIXTEEN_TOUCH_UP) return false;
@@ -256,7 +259,7 @@ const sixteen_plugin_screen_v1_t screen1 {
     },
     touch, turn, pushSelector,
     [] (const void* raw, uint32_t* knobs, char* title) {
-        if (! knobs || ! title) return false;
+        if (raw == nullptr || ! knobs || ! title) return false;
         const auto& page = sp16::pages[instance (raw).editor.page];
         for (int k = 0; k < 6; ++k) knobs[k] = page.ids[size_t (k)];
         std::snprintf (title, SIXTEEN_SCREEN_V1_TAB_NAME_SIZE, "%s", page.title);

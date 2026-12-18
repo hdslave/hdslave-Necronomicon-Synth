@@ -74,7 +74,7 @@ sanitize: $(ART) $(SOURCES) $(HEADERS) tests/host.cpp tests/unit.cpp tests/wav.h
 
 # The SP-16 edition: the same sources with NECRONOMICON_SP16, built for the unit's Cortex-A9 (softfp, NEON) with
 # sp16plugins 0.2's toolchain. Test programs carry libstdc++ and libgcc and run under qemu-arm on the unit's libraries.
-SP16_VERSION := 0.3.2-sp16.2
+SP16_VERSION := 0.3.2-sp16.3
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_FLAGS := -DNECRONOMICON_SP16 -DNECRONOMICON_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins

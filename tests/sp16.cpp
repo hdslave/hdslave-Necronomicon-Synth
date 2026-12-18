@@ -126,6 +126,7 @@ struct Host
     void start() { REQUIRE (p->activate (p, 44100, 1, 64) && p->start_processing (p)); }
     ~Host()
     {
+        if (! p) return; // destroyed by hand (test 7): nothing left to stop
         p->stop_processing (p);
         p->deactivate (p);
         p->destroy (p);
@@ -1183,6 +1184,46 @@ void testRegressions()
     }
 
     std::puts ("Regression tests for SP-16 fixes 1-6 passed.");
+
+    // 7. Destroy with the page open unregisters its timer; a reopened page paints whole.
+    {
+        Host h;
+        Surface surface;
+        sixteen_screen_rect_t rects[8];
+        h.screen->on_open (h.p, 780, 285);
+        CHECK (h.screen->render (h.p, &surface.s, true, rects, 8) > 0);
+        const int liveBefore = timers;
+        h.screen->on_close (h.p);
+        CHECK (timers == liveBefore - 1);
+        h.screen->on_open (h.p, 780, 285); // timers back to liveBefore
+        uint32_t n = h.screen->render (h.p, &surface.s, false, rects, 8);
+        CHECK (n > 0); // first render after a reopen paints, signatures were invalidated
+        h.screen->on_close (h.p);
+        h.p->stop_processing (h.p); // destroy with the page still open: timer must be unregistered, no CHECK trip
+        h.p->deactivate (h.p);
+        h.p->destroy (h.p);
+        CHECK (timers == 0);
+        h.p = nullptr; // ~Host must not double-destroy
+    }
+
+    // 8. A screen value queued before deactivation does not land over a value flushed while inactive.
+    {
+        Host h;
+        h.screen->on_open (h.p, 780, 285);
+        h.go (6); // VCO 1 page, K1 is vco1Freq
+        const L::Rect card = L::regionRect (L::rCard);
+        CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y - 40));
+        h.p->stop_processing (h.p);
+        h.p->deactivate (h.p);
+        h.set (I::vco1Freq, 0.25); // host flush while inactive: wins
+        CHECK (h.get (I::vco1Freq) == 0.25);
+        h.start();
+        h.up (card.x + 70, card.y - 40);
+        h.output.clear();
+        h.block();
+        CHECK (h.get (I::vco1Freq) == 0.25); // the stale page value was voided on deactivate
+        for (auto id : h.output.changes) CHECK (id != I::vco1Freq);
+    }
 }
 
 int main (int argc, char** argv)

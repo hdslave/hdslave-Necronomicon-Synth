@@ -153,12 +153,14 @@ public:
         if ((w != width || h != height) && ! big) big.reset (new (std::nothrow) uint32_t[size_t (width) * height]);
         lastClocks = pos >> 4;
         flash = 0;
+        for (auto& s : shown) s = 0; // a reopened page's surface is new: the first render paints whole
     }
     void close()
     {
         flash = 0;
         down = false;
         held = none;
+        for (auto& s : shown) s = 0;
     }
 
     // The parameters the page shows now, one bit each by table row: a host's change to any other needs no paint.

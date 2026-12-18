@@ -290,7 +290,7 @@ bool paramsInfo (const clap_plugin*, uint32_t index, clap_param_info* info)
 bool paramsValue (const clap_plugin* plugin, clap_id id, double* value)
 {
     const int index = paramIndex (id);
-    if (index < 0)
+    if (index < 0 || value == nullptr)
         return false;
     *value = of (plugin).values[index].load (std::memory_order_relaxed);
     return true;
@@ -299,7 +299,7 @@ bool paramsValue (const clap_plugin* plugin, clap_id id, double* value)
 bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* text, uint32_t size)
 {
     const int index = paramIndex (id);
-    if (index < 0 || size == 0)
+    if (index < 0 || size == 0 || text == nullptr)
         return false;
     formatParam (paramTable[index], (float) value, text, size, octavesNow (of (plugin)));
     return true;
@@ -308,7 +308,7 @@ bool paramsToText (const clap_plugin* plugin, clap_id id, double value, char* te
 bool paramsFromText (const clap_plugin* plugin, clap_id id, const char* text, double* value)
 {
     const int index = paramIndex (id);
-    if (index < 0)
+    if (index < 0 || text == nullptr || value == nullptr)
         return false;
     float v = 0.0f;
     if (! parseParam (paramTable[index], text, v, octavesNow (of (plugin))))
@@ -654,6 +654,10 @@ bool pluginInit (const clap_plugin* plugin)
 void pluginDestroy (const clap_plugin* plugin)
 {
     auto* p = &of (plugin);
+#ifdef NECRONOMICON_SP16
+    if (p->timer != CLAP_INVALID_ID && p->timers && p->timers->unregister_timer) // a host that never closed the page
+        p->timers->unregister_timer (p->host, p->timer);
+#endif
     p->~Plugin();
     ::operator delete (p, std::align_val_t (64));
 }
@@ -673,7 +677,19 @@ bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t 
     return true;
 }
 
-void pluginDeactivate (const clap_plugin* plugin) { of (plugin).active = false; }
+void pluginDeactivate (const clap_plugin* plugin)
+{
+    auto& p = of (plugin);
+#ifdef NECRONOMICON_SP16
+    // Screen values queued before deactivation must not land over a host value flushed while inactive:
+    // void them like a load does (gesture brackets still send, so the host's gesture still closes).
+    p.edits.generation.fetch_add (1, std::memory_order_release);
+    // No resend: tellHost is also the buttons' release path, and deactivate must not invent reports the
+    // host never refused (testInactiveButtonRelease counts them exactly). The host already holds the
+    // flushed value; dropping the stale page value is enough for the copies to agree.
+#endif
+    p.active = false;
+}
 bool pluginStart (const clap_plugin*) { return true; }
 void pluginStop (const clap_plugin*) {}
 void pluginReset (const clap_plugin* plugin)

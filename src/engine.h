@@ -600,7 +600,10 @@ public:
     {
         const int was = held;
         noteOff (key, noteId);
-        if (held == 0 && (noteId < 0 ? key >= 0 : (was > 0 || (key >= 0 && knob[ParamId::run] >= 0.5f))))
+        // A choke naming a specific id panics when nothing is held after it: in Run mode the pad note is
+        // one-shot and never held, so an id-only choke (key -1) of the triggering pad must still stop the
+        // EG tail. A stale id with nothing sounding in Run-off mode panics on silence (harmless).
+        if (held == 0 && (noteId < 0 ? key >= 0 : (was > 0 || knob[ParamId::run] >= 0.5f)))
             panic();
     }
 #else
