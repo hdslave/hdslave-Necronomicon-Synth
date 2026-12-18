@@ -34,7 +34,7 @@ std::string out;
 
 // The host: what the plug-in asks of it, counted.
 int paints = 0, wakes = 0, flushes = 0, callbacks = 0, marks = 0, timers = 0, textRescans = 0;
-bool offerTimers = true;
+bool offerTimers = true, offerDisplay = true;
 clap_id suggested = CLAP_INVALID_ID;
 const void* extension (const clap_host*, const char* id)
 {
@@ -50,7 +50,7 @@ const void* extension (const clap_host*, const char* id)
     if (! std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS)) return &remote;
     if (! std::strcmp (id, CLAP_EXT_PARAMS)) return &params;
     if (! std::strcmp (id, CLAP_EXT_STATE)) return &state;
-    if (! std::strcmp (id, SIXTEEN_EXT_SCREEN_HOST)) return &display;
+    if (! std::strcmp (id, SIXTEEN_EXT_SCREEN_HOST)) return offerDisplay ? &display : nullptr;
     if (! std::strcmp (id, CLAP_EXT_TIMER_SUPPORT)) return offerTimers ? &timer : nullptr;
     return nullptr;
 }
@@ -843,6 +843,348 @@ void captures()
 }
 } // namespace
 
+// Regression checks for SP-16 CLAP fixes 1-6: concurrent host-write vs screen-edit, inactive edits & reset/activate
+// pending mainChanged, note_id handling, v1/hidden/routed wheelColorStep, null/constant_mask validation, and defensive guards.
+void testRegressions()
+{
+    auto makeNote = [] (uint16_t type, int16_t key, int32_t noteId, uint32_t time = 0) {
+        clap_event_note n {};
+        n.header = { sizeof n, time, CLAP_CORE_EVENT_SPACE_ID, type, 0 };
+        n.note_id = noteId;
+        n.port_index = n.channel = 0;
+        n.key = key;
+        n.velocity = 1.0;
+        return n;
+    };
+    auto makeParam = [] (clap_id id, double value, uint32_t time = 0) {
+        clap_event_param_value v {};
+        v.header = { sizeof v, time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        v.note_id = v.port_index = v.key = v.channel = -1;
+        v.param_id = id;
+        v.value = value;
+        return v;
+    };
+
+    // 1. Concurrent host-write vs SP-16 screen-edit: a cancelled screen edit must never leak into the audio block.
+    {
+        Host h, ref;
+        for (Host* x : { &h, &ref })
+        {
+            x->set (I::run, 0.0);
+            x->set (I::egMode, 2.0); // Hold: continuous sound so pitch changes are heard on frame 0..31
+            x->set (I::vco1Freq, 0.0);
+            x->set (I::vco2Level, 0.0);
+            x->set (I::vco1Sub1Level, 0.0);
+            x->set (I::vco1Sub2Level, 0.0);
+            x->set (I::cutoff, 1.0);
+            for (int i = 0; i < 20; ++i) x->block();
+            x->left.clear();
+            x->output.clear();
+        }
+        h.screen->on_open (h.p, 780, 285);
+        h.go (6); // VCO 1 page, K1 is vco1Freq
+        const L::Rect card = L::regionRect (L::rCard);
+        CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y - 40) && h.up (card.x + 70, card.y - 40));
+        CHECK (h.get (I::vco1Freq) > 0.4);
+        const clap_event_param_value hostWrite = makeParam (I::vco1Freq, 0.25, 32);
+        h.block (64, &hostWrite.header);
+        ref.block (64, &hostWrite.header);
+        CHECK (h.left == ref.left && h.get (I::vco1Freq) == 0.25);
+        for (auto id : h.output.changes) CHECK (id != I::vco1Freq);
+
+        // Also when refused first (room = 1), then cancelled by a host write on the following block.
+        h.output.room = 1;
+        h.output.clear();
+        CHECK (h.down (card.x + 70, card.y + 24) && h.move (card.x + 70, card.y - 40) && h.up (card.x + 70, card.y - 40));
+        h.block();
+        ref.block();
+        h.output.room = 1000;
+        const clap_event_param_value hostWrite2 = makeParam (I::vco1Freq, 0.125, 32);
+        h.block (64, &hostWrite2.header);
+        ref.block (64, &hostWrite2.header);
+        CHECK (h.left == ref.left && h.get (I::vco1Freq) == 0.125);
+        for (auto id : h.output.changes) CHECK (id != I::vco1Freq);
+        h.screen->on_close (h.p);
+    }
+
+    // 2a. Inactive SP-16 screen edits apply immediately so activation starts settled, matching a loaded state.
+    {
+        struct Buffer
+        {
+            std::vector<char> bytes;
+            size_t at = 0;
+            clap_ostream out { this, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
+                auto& b = *static_cast<Buffer*> (s->ctx);
+                b.bytes.insert (b.bytes.end(), static_cast<const char*> (d), static_cast<const char*> (d) + n);
+                return int64_t (n);
+            } };
+            clap_istream in { this, [] (const clap_istream* s, void* d, uint64_t n) -> int64_t {
+                auto& b = *static_cast<Buffer*> (s->ctx);
+                const size_t k = std::min<size_t> (n, b.bytes.size() - b.at);
+                std::memcpy (d, b.bytes.data() + b.at, k);
+                b.at += k;
+                return int64_t (k);
+            } };
+        } saved;
+        Host edited (false), loaded (false);
+        edited.screen->on_open (edited.p, 780, 285);
+        edited.go (10); // FILTER page, K1 is cutoff (not snapped by clock 0)
+        const L::Rect card = L::regionRect (L::rCard);
+        CHECK (edited.down (card.x + 70, card.y + 24) && edited.move (card.x + 70, card.y - 40) && edited.up (card.x + 70, card.y - 40));
+        edited.screen->on_close (edited.p);
+        CHECK (edited.state->save (edited.p, &saved.out) && loaded.state->load (loaded.p, &saved.in));
+        for (Host* x : { &edited, &loaded })
+        {
+            x->start();
+            x->playing = true;
+            for (int i = 0; i < 60; ++i) x->block();
+        }
+        CHECK (edited.left == loaded.left);
+    }
+
+    // 2b. pluginReset() and pluginActivate() sync pending mainChanged before engine.reset()/prepare().
+    {
+        Host resetHost (true), reactHost (true), ref (false);
+        CHECK (resetHost.preset ("sub-arp"));
+        resetHost.p->reset (resetHost.p);
+        CHECK (reactHost.preset ("sub-arp"));
+        reactHost.p->stop_processing (reactHost.p);
+        reactHost.p->deactivate (reactHost.p);
+        reactHost.start();
+        CHECK (ref.preset ("sub-arp"));
+        ref.start();
+        for (Host* x : { &resetHost, &reactHost, &ref })
+        {
+            x->playing = true;
+            for (int i = 0; i < 60; ++i) x->block();
+        }
+        CHECK (resetHost.left == ref.left && reactHost.left == ref.left);
+    }
+
+    // 3. note_id handling in Run: Off (stale note_id doesn't kill overlapping note; key == -1, note_id >= 0 not global).
+    {
+        auto rmsTail = [] (const std::vector<float>& v, size_t from) {
+            double s = 0;
+            for (size_t i = from; i < v.size(); ++i) s += double (v[i]) * double (v[i]);
+            return std::sqrt (s / double (v.size() - from));
+        };
+        // Overlapping notes on same key with different note_id: stale note_id=1 off leaves note_id=2 sounding.
+        Host h;
+        h.set (I::run, 0.0);
+        h.set (I::egMode, 1.0);
+        h.set (I::vcaDecay, 0.15);
+        const auto on1 = makeNote (CLAP_EVENT_NOTE_ON, 60, 1);
+        const auto on2 = makeNote (CLAP_EVENT_NOTE_ON, 60, 2);
+        const auto off1 = makeNote (CLAP_EVENT_NOTE_OFF, 60, 1);
+        const auto off2 = makeNote (CLAP_EVENT_NOTE_OFF, 60, 2);
+        h.block (64, &on1.header);
+        h.block (64, &on2.header);
+        h.block (64, &off1.header);
+        for (int i = 0; i < 600; ++i) h.block(); // ~0.87s (> VCA decay if gate closed!)
+        CHECK (rmsTail (h.left, h.left.size() - 640) > 0.05);
+        h.block (64, &off2.header);
+        for (int i = 0; i < 600; ++i) h.block();
+        CHECK (rmsTail (h.left, h.left.size() - 640) < 1e-4);
+
+        // key == -1 with specific note_id only releases/chokes that note_id, not all notes.
+        Host k;
+        k.set (I::run, 0.0);
+        k.set (I::egMode, 1.0);
+        k.set (I::vcaDecay, 0.15);
+        const auto aOn = makeNote (CLAP_EVENT_NOTE_ON, 60, 10);
+        const auto bOn = makeNote (CLAP_EVENT_NOTE_ON, 64, 20);
+        const auto offKeyWildcardId10 = makeNote (CLAP_EVENT_NOTE_OFF, -1, 10);
+        const auto chokeKeyWildcardStale = makeNote (CLAP_EVENT_NOTE_CHOKE, -1, 99);
+        const auto chokeKeyWildcardId20 = makeNote (CLAP_EVENT_NOTE_CHOKE, -1, 20);
+        k.block (64, &aOn.header);
+        k.block (64, &bOn.header);
+        k.block (64, &offKeyWildcardId10.header);
+        for (int i = 0; i < 500; ++i) k.block();
+        CHECK (rmsTail (k.left, k.left.size() - 640) > 0.05);
+        k.block (64, &chokeKeyWildcardStale.header); // stale note_id must not panic
+        k.block();
+        CHECK (rmsTail (k.left, k.left.size() - 64) > 0.05);
+        k.block (64, &chokeKeyWildcardId20.header); // chokes remaining note -> panics to silence
+        CHECK (rmsTail (k.left, k.left.size() - 64) == 0.0);
+
+        // Stale note_id choke on same key does not kill overlapping note.
+        Host c;
+        c.set (I::run, 0.0);
+        c.set (I::egMode, 1.0);
+        c.block (64, &on1.header);
+        c.block (64, &on2.header);
+        const auto choke1 = makeNote (CLAP_EVENT_NOTE_CHOKE, 60, 1);
+        c.block (64, &choke1.header);
+        c.block();
+        CHECK (rmsTail (c.left, c.left.size() - 64) > 0.05);
+    }
+
+    // 4. p.colorStep updates on v1 hosts when visible, and skips when hidden or when all 4 wheels are routed.
+    {
+        offerDisplay = false;
+        Host v1;
+        v1.set (I::run, 0.0); // keep position 0 so only colorStep can dirty the frame
+        v1.legacy->on_open (v1.p);
+        std::vector<uint32_t> pix (780 * 285, 0);
+        sixteen_screen_surface_v1_t surf { pix.data(), 780, 285, 780, 0 };
+        CHECK (v1.legacy->render (v1.p, &surf, true));
+        v1.playing = true;
+        for (int i = 0; i < 200; ++i) v1.block();
+        CHECK (v1.legacy->render (v1.p, &surf, false));
+        v1.legacy->on_close (v1.p);
+        offerDisplay = true;
+
+        // Hidden (!p.visible) skips wheelColorStep.
+        Host hidden, fresh;
+        for (Host* x : { &hidden, &fresh }) x->set (I::run, 0.0);
+        hidden.playing = true;
+        for (int i = 0; i < 200; ++i) hidden.block();
+        hidden.playing = false;
+        hidden.screen->on_open (hidden.p, 780, 285);
+        Surface sHidden, sFresh;
+        sixteen_screen_rect_t rect {};
+        CHECK (hidden.screen->render (hidden.p, &sHidden.s, true, &rect, 1) == 1);
+        hidden.screen->on_close (hidden.p);
+        fresh.screen->on_open (fresh.p, 780, 285);
+        CHECK (fresh.screen->render (fresh.p, &sFresh.s, true, &rect, 1) == 1);
+        CHECK (sHidden.pixels == sFresh.pixels);
+        fresh.screen->on_close (fresh.p);
+
+        // All 4 wheels routed skips wheelColorStep.
+        Host routed, ref;
+        for (Host* x : { &routed, &ref })
+        {
+            x->set (I::run, 0.0);
+            x->set (I::rhythm1Seq1, 1.0);
+            x->set (I::rhythm2Seq1, 1.0);
+            x->set (I::rhythm3Seq1, 1.0);
+            x->set (I::rhythm4Seq1, 1.0);
+            x->block();
+        }
+        routed.screen->on_open (routed.p, 780, 285);
+        routed.playing = true;
+        for (int i = 0; i < 200; ++i) routed.block();
+        routed.playing = false;
+        routed.set (I::rhythm3Seq1, 0.0);
+        routed.block();
+        Surface sRouted, sRef;
+        CHECK (routed.screen->render (routed.p, &sRouted.s, true, &rect, 1) == 1);
+        routed.screen->on_close (routed.p);
+        ref.set (I::rhythm3Seq1, 0.0);
+        ref.block();
+        ref.screen->on_open (ref.p, 780, 285);
+        CHECK (ref.screen->render (ref.p, &sRef.s, true, &rect, 1) == 1);
+        CHECK (sRouted.pixels == sRef.pixels);
+        ref.screen->on_close (ref.p);
+    }
+
+    // 5. Null pointer validation & constant_mask = 0 in pluginProcess.
+    {
+        Host h;
+        CHECK (h.p->process (h.p, nullptr) == CLAP_PROCESS_ERROR);
+        clap_audio_buffer badBuf {};
+        badBuf.channel_count = 2;
+        clap_process bad {};
+        bad.frames_count = 64;
+        bad.audio_outputs_count = 1;
+        bad.audio_outputs = nullptr;
+        CHECK (h.p->process (h.p, &bad) == CLAP_PROCESS_ERROR);
+        bad.audio_outputs = &badBuf;
+        CHECK (h.p->process (h.p, &bad) == CLAP_PROCESS_ERROR);
+        float* nullCh[2] = { nullptr, nullptr };
+        badBuf.data32 = nullCh;
+        CHECK (h.p->process (h.p, &bad) == CLAP_PROCESS_ERROR);
+
+        float l[64] {}, r[64] {};
+        float* ch[2] = { l, r };
+        badBuf.data32 = ch;
+        badBuf.constant_mask = 0x3;
+        Inputs emptyIn;
+        bad.in_events = &emptyIn.in;
+        bad.out_events = &h.output.events;
+        CHECK (h.p->process (h.p, &bad) == CLAP_PROCESS_CONTINUE);
+        CHECK (badBuf.constant_mask == 0);
+    }
+
+    // 6. Defensive fixes: orphan TOUCH_DOWN asks paint, huge selector_turn delta, null request_callback, setAll wake order.
+    {
+        Host h;
+        h.screen->on_open (h.p, 780, 285);
+        const L::Rect card = L::regionRect (L::rCard);
+        CHECK (h.down (card.x + 70, card.y + 24)); // holds rhythm1
+        const int beforePaints = paints;
+        CHECK (! h.down (10, 10)); // empty space in title bar clears held and asks paint
+        CHECK (paints == beforePaints + 1);
+        CHECK (h.screen->selector_turn (h.p, 2147483647));
+        CHECK (h.screen->selector_turn (h.p, -2147483647));
+        h.screen->on_close (h.p);
+
+        // Null request_callback on host: dragging Seq Oct must not crash.
+        clap_host noCb = host;
+        noCb.request_callback = nullptr;
+        const clap_plugin* p = factory->create_plugin (factory, &noCb, "com.hdslave.necronomicon");
+        REQUIRE (p && p->init (p) && p->activate (p, 44100, 1, 64) && p->start_processing (p));
+        auto* scr = static_cast<const sixteen_plugin_screen_t*> (p->get_extension (p, SIXTEEN_EXT_SCREEN));
+        scr->on_open (p, 780, 285);
+        scr->selector_turn (p, 3); // page 3: SEQ 1, K5 (card 4) is Seq Oct
+        const L::Rect octCard = L::regionRect (L::rCard + 4);
+        CHECK (scr->touch (p, SIXTEEN_TOUCH_DOWN, octCard.x + 70, octCard.y + 24));
+        CHECK (scr->touch (p, SIXTEEN_TOUCH_MOVE, octCard.x + 70, octCard.y - 20));
+        CHECK (scr->touch (p, SIXTEEN_TOUCH_UP, octCard.x + 70, octCard.y - 20));
+        scr->on_close (p);
+        p->stop_processing (p);
+        p->deactivate (p);
+        p->destroy (p);
+
+        // setAll() wakes editor only after publishing p.values[] / mainChanged.
+        static const clap_plugin* wakePlugin = nullptr;
+        static const clap_plugin_params* wakeParams = nullptr;
+        static double seenDuringWake = -1.0;
+        auto wakeExt = [] (const clap_host* hst, const char* id) -> const void* {
+            if (! std::strcmp (id, CLAP_EXT_PARAMS))
+            {
+                static const clap_host_params hp {
+                    [] (const clap_host*, clap_param_rescan_flags) {},
+                    [] (const clap_host*, clap_id, clap_param_clear_flags) {},
+                    [] (const clap_host*) {
+                        if (wakePlugin && wakeParams) wakeParams->get_value (wakePlugin, I::rhythm1, &seenDuringWake);
+                    }
+                };
+                return &hp;
+            }
+            return extension (hst, id);
+        };
+        clap_host wakeHost = host;
+        wakeHost.get_extension = wakeExt;
+        wakeHost.request_process = [] (const clap_host*) {
+            if (wakePlugin && wakeParams) wakeParams->get_value (wakePlugin, I::rhythm1, &seenDuringWake);
+        };
+        wakePlugin = factory->create_plugin (factory, &wakeHost, "com.hdslave.necronomicon");
+        REQUIRE (wakePlugin && wakePlugin->init (wakePlugin) && wakePlugin->activate (wakePlugin, 44100, 1, 64) && wakePlugin->start_processing (wakePlugin));
+        wakeParams = static_cast<const clap_plugin_params*> (wakePlugin->get_extension (wakePlugin, CLAP_EXT_PARAMS));
+        auto* wScr = static_cast<const sixteen_plugin_screen_t*> (wakePlugin->get_extension (wakePlugin, SIXTEEN_EXT_SCREEN));
+        auto* wPre = static_cast<const clap_plugin_preset_load*> (wakePlugin->get_extension (wakePlugin, CLAP_EXT_PRESET_LOAD));
+        wScr->on_open (wakePlugin, 780, 285);
+        CHECK (wScr->touch (wakePlugin, SIXTEEN_TOUCH_DOWN, card.x + 70, card.y + 24));
+        CHECK (wScr->touch (wakePlugin, SIXTEEN_TOUCH_MOVE, card.x + 70, card.y - 60));
+        double draggedVal = -1.0;
+        wakeParams->get_value (wakePlugin, I::rhythm1, &draggedVal);
+        seenDuringWake = -1.0;
+        CHECK (wPre->from_location (wakePlugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "sub-arp"));
+        double presetVal = -1.0;
+        wakeParams->get_value (wakePlugin, I::rhythm1, &presetVal);
+        CHECK (presetVal != draggedVal && seenDuringWake == presetVal);
+        wScr->on_close (wakePlugin);
+        wakePlugin->stop_processing (wakePlugin);
+        wakePlugin->deactivate (wakePlugin);
+        wakePlugin->destroy (wakePlugin);
+        wakePlugin = nullptr;
+        wakeParams = nullptr;
+    }
+
+    std::puts ("Regression tests for SP-16 fixes 1-6 passed.");
+}
+
 int main (int argc, char** argv)
 {
     if (argc != 3)
@@ -870,6 +1212,7 @@ int main (int argc, char** argv)
     testFlushedLikeState();
     testPainting();
     testCanvasSizes();
+    testRegressions();
     captures();
     entry->deinit();
     std::printf ("sp16: %d checks, %d failed\n", checks, failures);

@@ -205,6 +205,52 @@ int main()
     testQuantize();
     testSubsLocked();
     testBandLimited();
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+    {
+        auto refExp2 = [] (float x) {
+            const float xi = std::rint (x), f = x - xi;
+            const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+            const int32_t bits = ((int32_t) xi + 127) << 23;
+            float scale;
+            std::memcpy (&scale, &bits, sizeof (scale));
+            return p * scale;
+        };
+        uint32_t saved;
+        asm volatile ("vmrs %0, fpscr" : "=r"(saved) :: "memory");
+        std::vector<float> vals {
+            -0.0f, +0.0f, -0.5f, 0.5f, -1.5f, 1.5f, -2.5f, 2.5f,
+            -0.25f, 0.25f, -0.75f, 0.75f, -1e-6f, 1e-6f,
+            std::nextafter (0.5f, 0.0f), std::nextafter (0.5f, 1.0f),
+            std::nextafter (-0.5f, 0.0f), std::nextafter (-0.5f, -1.0f),
+        };
+        for (int k = -30; k <= 30; ++k)
+        {
+            vals.push_back (float (k));
+            if (k < 30) vals.push_back (float (k) + 0.37f), vals.push_back (float (k) + 0.5f), vals.push_back (float (k) + 0.83f);
+        }
+        for (uint32_t fz = 0; fz <= 1; ++fz)
+            for (uint32_t rm = 0; rm < 4; ++rm)
+            {
+                const uint32_t mode = (saved & ~((3u << 22) | (1u << 24))) | (rm << 22) | (fz << 24);
+                asm volatile ("vmsr fpscr, %0" ::"r"(mode) : "memory");
+                for (float x : vals)
+                {
+                    const float got = exp2Fast (x), want = refExp2 (x);
+                    const float exact = std::exp2 (x);
+                    CHECK (std::isfinite (got) && got > 0.0f);
+                    CHECK (std::fabs (got - exact) / exact < (rm == 0 ? 5.0e-6f : 3.5e-4f));
+                    if (rm == 0 || x == std::rint (x))
+                    {
+                        uint32_t gb, wb;
+                        std::memcpy (&gb, &got, sizeof gb);
+                        std::memcpy (&wb, &want, sizeof wb);
+                        CHECK (gb == wb);
+                    }
+                }
+            }
+        asm volatile ("vmsr fpscr, %0" ::"r"(saved) : "memory");
+    }
+#endif
     std::printf ("unit: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

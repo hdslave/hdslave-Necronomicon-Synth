@@ -225,8 +225,46 @@ float octavesNow (const Plugin& p) { return stepOctaves (p.values[paramIndex (Pa
 void textMoved (Plugin& p)
 {
     p.textChanged.store (true, std::memory_order_release);
+#ifdef NECRONOMICON_SP16
+    if (p.host && p.host->request_callback) p.host->request_callback (p.host);
+#else
     p.host->request_callback (p.host);
+#endif
 }
+
+#ifdef NECRONOMICON_SP16
+void sendScreenEdits (Plugin& p, const clap_input_events* in, const clap_output_events* out)
+{
+    p.edits.send (p.host, in, out,
+                  [&] (uint32_t id, float value) {
+                      const int index = paramIndex (id);
+                      if (index < 0) return;
+                      p.values[index].store (value, std::memory_order_relaxed);
+                      p.applied[index] = value;
+                      p.engine.set (id, value);
+                  },
+                  [&] (uint32_t id) {
+                      const int index = paramIndex (id);
+                      if (index < 0) return;
+                      if (p.values[index].load (std::memory_order_relaxed) != p.applied[index])
+                      {
+                          p.values[index].store (p.applied[index], std::memory_order_relaxed);
+                          p.movedBits |= uint64_t (1) << index;
+                      }
+                  });
+}
+
+void syncMainChanged (Plugin& p)
+{
+    if (p.mainChanged.exchange (false, std::memory_order_acquire))
+        for (uint32_t i = 0; i < paramCount; ++i)
+        {
+            const float v = p.values[i].load (std::memory_order_relaxed);
+            if (v != p.applied[i] && paramTable[i].kind != Kind::button)
+                p.applied[i] = v, p.engine.set (paramTable[i].id, v);
+        }
+}
+#endif
 
 // Parameters --------------------------------------------------------------------------------------------------
 
@@ -324,6 +362,25 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         case CLAP_EVENT_NOTE_CHOKE:
         {
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
+#ifdef NECRONOMICON_SP16
+            if (e->type == CLAP_EVENT_NOTE_CHOKE && n->key < 0 && n->note_id < 0) // a global wildcard choke: every sound off
+                p.engine.panic();
+            else if (e->type == CLAP_EVENT_NOTE_OFF && n->key < 0 && n->note_id < 0) // key -1, note_id -1: every note off
+                p.engine.allNotesOff();
+            else if (e->type == CLAP_EVENT_NOTE_CHOKE && n->key < 0)
+                p.engine.choke (-1, n->note_id);
+            else if (e->type == CLAP_EVENT_NOTE_OFF && n->key < 0)
+                p.engine.noteOff (-1, n->note_id);
+            else if (n->key >= 0 && n->key < 128)
+            {
+                if (e->type == CLAP_EVENT_NOTE_ON)
+                    p.engine.noteOn (n->key, n->note_id);
+                else if (e->type == CLAP_EVENT_NOTE_CHOKE)
+                    p.engine.choke (n->key, n->note_id);
+                else
+                    p.engine.noteOff (n->key, n->note_id);
+            }
+#else
             if (e->type == CLAP_EVENT_NOTE_CHOKE && n->key < 0) // a wildcard choke: every sound off
                 p.engine.panic();
             else if (e->type == CLAP_EVENT_NOTE_OFF && n->key < 0) // key -1: every note off
@@ -337,6 +394,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 else
                     p.engine.noteOff (n->key);
             }
+#endif
             break;
         }
         case CLAP_EVENT_MIDI:
@@ -361,7 +419,7 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 {
     auto& p = of (plugin);
 #ifdef NECRONOMICON_SP16
-    p.edits.send (p.host, in, out);
+    sendScreenEdits (p, in, out);
 #endif
     tellHost (p, out);
     const uint32_t count = in ? in->size (in) : 0;
@@ -451,9 +509,10 @@ void setAll (Plugin& p, const float* values)
 {
 #ifdef NECRONOMICON_SP16
     // The load takes the place of a drag: its values not yet sent are dropped, then its gesture ends (ending it asks
-    // for a flush, which must not send them).
+    // for a flush, which must not send them, and wakes the host only after publishing values/mainChanged).
     p.edits.generation.fetch_add (1, std::memory_order_release);
-    finishEdit (p, false);
+    const bool wake = p.edits.open;
+    finishEdit (p, false, false);
 #endif
     p.generation.fetch_add (1, std::memory_order_release);
     p.outgoing.fetch_and (buttonBits, std::memory_order_acq_rel); // the page's edits give way; a release still waits
@@ -463,6 +522,9 @@ void setAll (Plugin& p, const float* values)
     if (! p.active) // not processing: the engine takes them now; otherwise at the next block
         for (uint32_t i = 0; i < paramCount; ++i)
             p.applied[i] = values[i], p.engine.set (paramTable[i].id, values[i]);
+#ifdef NECRONOMICON_SP16
+    if (wake) wakeEditor (p);
+#endif
     repaint (p);
 }
 
@@ -602,6 +664,9 @@ bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t 
         return false;
     auto& p = of (plugin);
     p.generation.fetch_add (1, std::memory_order_release); // a press queued before deactivation stays there
+#ifdef NECRONOMICON_SP16
+    syncMainChanged (p);
+#endif
     p.engine.prepare (rate, maxFrames);
     publishScreen (p);
     p.active = true;
@@ -615,6 +680,9 @@ void pluginReset (const clap_plugin* plugin)
 {
     auto& p = of (plugin);
     p.generation.fetch_add (1, std::memory_order_release); // a reset voids presses queued before it, as a load does
+#ifdef NECRONOMICON_SP16
+    syncMainChanged (p);
+#endif
     p.engine.reset();
     publishScreen (p);
 }
@@ -628,10 +696,10 @@ struct FlushDenormals
     uint32_t saved;
     FlushDenormals()
     {
-        asm volatile ("vmrs %0, fpscr" : "=r"(saved));
-        asm volatile ("vmsr fpscr, %0" ::"r"((saved | (1u << 24)) & ~(3u << 22)));
+        asm volatile ("vmrs %0, fpscr" : "=r"(saved) :: "memory");
+        asm volatile ("vmsr fpscr, %0" ::"r"((saved | (1u << 24)) & ~(3u << 22)) : "memory");
     }
-    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved)); }
+    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved) : "memory"); }
 #elif defined(__aarch64__)
     uint64_t saved;
     FlushDenormals() { asm volatile ("mrs %0, fpcr" : "=r"(saved)); asm volatile ("msr fpcr, %0" ::"r"(saved | (1ull << 24))); }
@@ -659,12 +727,20 @@ int wheelColorStep (const clap_event_transport& t, double beat)
 clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process* process)
 {
     auto& p = of (plugin);
+#ifdef NECRONOMICON_SP16
+    if (! process || process->audio_outputs_count < 1 || ! process->audio_outputs
+        || process->audio_outputs[0].channel_count < 1 || ! process->audio_outputs[0].data32
+        || ! process->audio_outputs[0].data32[0])
+        return CLAP_PROCESS_ERROR;
+    process->audio_outputs[0].constant_mask = 0;
+    const uint32_t frames = process->frames_count;
+    FlushDenormals flush;
+    sendScreenEdits (p, process->in_events, process->out_events);
+#else
     FlushDenormals flush;
     const uint32_t frames = process->frames_count;
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 1)
         return CLAP_PROCESS_ERROR;
-#ifdef NECRONOMICON_SP16
-    p.edits.send (p.host, process->in_events, process->out_events);
 #endif
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
@@ -726,15 +802,26 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         handle (p, in->get (in, next), process->out_events, lastFrame);
     bool colorsMoved = false;
 #ifdef NECRONOMICON_SP16
-    if (p.display && process->transport && (process->transport->flags & CLAP_TRANSPORT_IS_PLAYING))
+    if (p.visible.load (std::memory_order_acquire) && process->transport && (process->transport->flags & CLAP_TRANSPORT_IS_PLAYING))
+    {
+        bool anyUnrouted = false;
+        for (int g = 0; g < 4 && ! anyUnrouted; ++g)
+            anyUnrouted = p.applied[paramIndex (sp16::rhythmId (g, 1))] < 0.5f && p.applied[paramIndex (sp16::rhythmId (g, 2))] < 0.5f;
+        if (anyUnrouted)
+        {
+            const int step = wheelColorStep (*process->transport, p.engine.ownPosition());
+            colorsMoved = step != p.colorStep.load (std::memory_order_relaxed);
+            if (colorsMoved) p.colorStep.store (step, std::memory_order_relaxed);
+        }
+    }
 #else
     if (p.hostScreen && process->transport && (process->transport->flags & CLAP_TRANSPORT_IS_PLAYING))
-#endif
     {
         const int step = wheelColorStep (*process->transport, p.engine.ownPosition());
         colorsMoved = step != p.colorStep.load (std::memory_order_relaxed);
         if (colorsMoved) p.colorStep.store (step, std::memory_order_relaxed);
     }
+#endif
     publishScreen (p, colorsMoved);
     // Never "sleep": the sequencers must hear the next Play, which is no event. (Melodee puts an idle instrument to
     // sleep itself, and the engine skips its own work while the VCA is closed.)

@@ -27,8 +27,9 @@ void wakeEditor (Plugin& p)
     if (p.active && p.host->request_process) p.host->request_process (p.host);
 }
 
-// A value inside the open gesture: the engine takes it at its next block (mainChanged), the host as an output event.
-// A drag keeps two places free for its last value and its end.
+// A value inside the open gesture: when active, the engine takes it on the audio thread as p.edits.send() sends it
+// (avoiding races with mainChanged); when inactive, the engine takes it now. A drag keeps two places free for its last
+// value and its end.
 void editValue (Plugin& p, float value, bool final)
 {
     auto& q = p.edits;
@@ -38,14 +39,18 @@ void editValue (Plugin& p, float value, bool final)
     q.last = value;
     if (q.id == ParamId::seqOct) textMoved (p);
     p.values[i].store (value, std::memory_order_relaxed);
-    p.mainChanged.store (true, std::memory_order_release);
+    if (! p.active)
+    {
+        p.applied[i] = value;
+        p.engine.set (q.id, value);
+    }
     q.push (q.id, CLAP_EVENT_PARAM_VALUE, value);
     q.changed = true;
 }
 
 // The finger is off (or the page closed, or a load took over): the gesture ends, and a change marks the state dirty
 // (a host saves only a state marked so).
-void finishEdit (Plugin& p, bool mark = true)
+void finishEdit (Plugin& p, bool mark = true, bool wake = true)
 {
     auto& ed = p.editor;
     ed.down = false;
@@ -57,7 +62,7 @@ void finishEdit (Plugin& p, bool mark = true)
     q.open = false;
     if (mark && q.changed && p.hostState && p.hostState->mark_dirty) p.hostState->mark_dirty (p.host);
     q.changed = false;
-    wakeEditor (p);
+    if (wake) wakeEditor (p);
 }
 
 void suggest (Plugin& p)
@@ -132,6 +137,7 @@ void openScreen (const void* raw, uint16_t w, uint16_t h)
         p.timer = CLAP_INVALID_ID;
     p.editor.animate = p.timer != CLAP_INVALID_ID;
     p.paintPending.store (false, std::memory_order_release);
+    p.visibleBits.store (p.editor.visibleMask(), std::memory_order_relaxed);
     p.visible.store (true, std::memory_order_release);
     suggest (p);
 }
@@ -154,7 +160,7 @@ bool turn (const void* raw, int32_t delta)
     if (! delta) return false;
     auto& p = instance (raw);
     finishEdit (p);
-    selectPage (p, int (((p.editor.page + delta) % sp16::pageCount + sp16::pageCount) % sp16::pageCount));
+    selectPage (p, int (((p.editor.page + (delta % sp16::pageCount)) % sp16::pageCount + sp16::pageCount) % sp16::pageCount));
     return true;
 }
 
@@ -171,13 +177,18 @@ bool touch (const void* raw, int32_t phase, int32_t sx, int32_t sy)
     const bool up = phase == SIXTEEN_TOUCH_UP;
     if (phase == SIXTEEN_TOUCH_DOWN)
     {
+        const uint32_t wasHeld = ed.held;
         finishEdit (p);
         sp16::Zone zones[sp16::maxZones];
         const int count = sp16::zones (ed.page, zones);
         const sp16::Zone* at = nullptr;
         for (int i = 0; i < count && ! at; ++i)
             if (zones[i].r.contains (x, y)) at = &zones[i];
-        if (! at) return false;
+        if (! at)
+        {
+            if (wasHeld != sp16::none) askPaint (p);
+            return false;
+        }
         const sp16::Zone zone = *at;
         if (zone.page >= 0) selectPage (p, zone.page);
         if (zone.kind == sp16::ZoneKind::tab) selectPage (p, ed.remembered[zone.index]);

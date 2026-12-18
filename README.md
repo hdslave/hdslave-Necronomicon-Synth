@@ -285,7 +285,7 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.2-sp16.1` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
+Version `0.3.2-sp16.2` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
 with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.2 (the same
 CLAP id), built with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13. In place of
 the MPC page it draws a 780 x 285 touch page of its own and offers twelve encoder pages (`clap.remote-controls`); the
@@ -296,7 +296,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.2-sp16.1.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.2-sp16.2.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -307,6 +307,7 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
   `tests/fingerprint-sp16.txt`. That file has its own hashes: the ARM build's arithmetic differs from the MPC's in the
   last bits, so none of the 50 equals the MPC's.
+- `make sp16-sanitize` builds and runs `tests/unit.cpp`, `tests/host.cpp` and `tests/sp16.cpp` with `NECRONOMICON_SP16` under AddressSanitizer and UBSan.
 - `make sp16-preview` builds a Linux arm64 copy for the DriftOS desktop preview,
   `build/preview/data/driftos/Plugins/Necronomicon.clap`.
 - The ZIP holds `Plugins/Necronomicon.clap`, and in `PluginDocs/hdslave Necronomicon-docs/` the control guide, the
@@ -354,9 +355,9 @@ built as the SP-16 edition; 4 seconds, 2,756 calls; the same patches as the MPC 
 
 | Case | Average | Most in one call |
 |---|---|---|
-| Everything busy (`worst`) | 89,292 | 138,937 |
-| The default pattern with a shorter decay (`typical`) | 56,493 | 135,212 |
-| Stopped | 617 | 8,872 |
+| Everything busy (`worst`) | 54,736 | 68,791 |
+| The default pattern with a shorter decay (`typical`) | 25,438 | 64,199 |
+| Stopped | 647 | 5,320 |
 
 These are counts in an emulator, not times on a unit: how many the Cortex-A9 retires a cycle, cache misses and the
 page's own drawing are not in them, and the bench links the code into a program rather than loading the `.clap`.

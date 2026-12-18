@@ -57,13 +57,16 @@ struct Edits
         return true;
     }
     // From process or flush. A value the host sends for the same parameter in this block wins over the page's; a
-    // state or preset loaded since (the generation) drops the page's values but not its gesture brackets. What the
-    // host refuses stays queued, and the main thread is asked to wake the host again (pluginMainThread).
-    void send (const clap_host* host, const clap_input_events* in, const clap_output_events* out)
+    // state or preset loaded since (the generation) drops the page's values but not its gesture brackets. Non-cancelled
+    // matching-generation values are applied authoritatively on the audio thread as they are sent. What the host
+    // refuses stays queued, and the main thread is asked to wake the host again (pluginMainThread).
+    template <typename Apply, typename Cancel>
+    void send (const clap_host* host, const clap_input_events* in, const clap_output_events* out, Apply&& apply, Cancel&& cancel)
     {
         const unsigned end = written.load (std::memory_order_acquire);
         unsigned r = read.load (std::memory_order_relaxed);
         if (r == end) return;
+        const unsigned gen = generation.load (std::memory_order_acquire);
         if (in)
         {
             std::bitset<paramCount> moved;
@@ -79,7 +82,11 @@ struct Edits
             for (unsigned i = r; i != end; ++i)
             {
                 auto& e = items[i % capacity];
-                if (e.type == CLAP_EVENT_PARAM_VALUE && moved[size_t (paramIndex (e.id))]) e.cancelled = true;
+                if (e.type == CLAP_EVENT_PARAM_VALUE && moved[size_t (paramIndex (e.id))])
+                {
+                    e.cancelled = true;
+                    if (e.generation == gen) cancel (e.id);
+                }
             }
         }
         while (r != end && out && out->try_push)
@@ -87,7 +94,7 @@ struct Edits
             const Event& e = items[r % capacity];
             if (e.type == CLAP_EVENT_PARAM_VALUE)
             {
-                if (! e.cancelled && e.generation == generation.load (std::memory_order_acquire))
+                if (! e.cancelled && e.generation == gen)
                 {
                     clap_event_param_value event {};
                     event.header = { sizeof event, 0, CLAP_CORE_EVENT_SPACE_ID, e.type, CLAP_EVENT_IS_LIVE };
@@ -95,6 +102,7 @@ struct Edits
                     event.note_id = event.port_index = event.channel = event.key = -1;
                     event.value = e.value;
                     if (! out->try_push (out, &event.header)) break;
+                    apply (e.id, e.value);
                 }
             }
             else

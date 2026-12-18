@@ -6,7 +6,7 @@ generators, counting the host's clock, move the sequencers.
 
 ![The page while a pattern plays: rhythm wheels, sequencers, oscillators and the encoder cards](rhythm.png)
 
-Version 0.3.2-sp16.1. It has the same sound, parameters, presets and saved state as Necronomicon's other editions.
+Version 0.3.2-sp16.2. It has the same sound, parameters, presets and saved state as Necronomicon's other editions.
 It has not yet been run on the unit.
 
 ## Start playing
@@ -24,7 +24,7 @@ octave. While **Run** is off, every key plays at its own pitch and opens the env
 
 ## The page
 
-- **Top.** The name, then the clock: its division, the rhythm logic (OR or XOR) and RUN or OFF. At the right, six
+- **Top.** The name, then the clock: its division, the rhythm logic (OR or XOR) and RUN or STOP. At the right, six
   tabs: **RHYTHM**, **SEQ**, **VCO**, **MIX**, **FILTER** and **AMP**. The marks under a tab are its pages; the lit
   one is open.
 - **Rhythm wheels R1–R4.** Each wheel's dots go round once per cycle of its divisor, and the dot that just played

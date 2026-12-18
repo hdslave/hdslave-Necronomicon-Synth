@@ -30,19 +30,38 @@ namespace necronomicon
 // --- Fast math ------------------------------------------------------------------------------------------------
 
 // Two branch-free instructions (fmaxnm, fminnm); a NaN comes out as `lo`.
-inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax (x, lo), hi); }
+inline float clampf (float x, float lo, float hi)
+{
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+    return x > lo ? (x < hi ? x : hi) : lo;
+#else
+    return std::fmin (std::fmax (x, lo), hi);
+#endif
+}
 
 // 2^x to about 3e-6 relative (0.005 cent): the integer part by rounding, so the polynomial only spans [-0.5, 0.5]
 // and two octaves meet without a step. For pitch and cutoff, whose octaves the parameter ranges keep within
 // [-30, 30] (no clamp here); envelope rates use exp (they sit so near 1 that this error would change a decay).
 inline float exp2Fast (float x)
 {
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+    int32_t n;
+    float xi;
+    asm ("vcvtr.s32.f32 %0, %2\n\tvcvt.f32.s32 %1, %0" : "=&t"(n), "=t"(xi) : "t"(x));
+    const float f = x - xi;
+    const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+    const int32_t bits = (n + 127) << 23;
+    float scale;
+    std::memcpy (&scale, &bits, sizeof (scale));
+    return p * scale;
+#else
     const float xi = std::rint (x), f = x - xi;
     const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
     const int32_t bits = ((int32_t) xi + 127) << 23;
     float scale;
     std::memcpy (&scale, &bits, sizeof (scale));
     return p * scale;
+#endif
 }
 
 // tanh, rational, exact at 0 and +-3 where it reaches +-1 and holds: bounded, smooth, cheap.
@@ -510,6 +529,81 @@ public:
     // With Run off, every note: both VCOs move by its distance from middle C (the panel's 1 V/octave input, normalled
     // to both) and stay there after it ends; the EGs start and hold at the top while any note is down. The last note
     // held wins.
+#ifdef NECRONOMICON_SP16
+    void noteOn (int key, int32_t noteId = -1)
+    {
+        silenced = false; // a fresh note sounds again after a panic
+        if (knob[ParamId::run] >= 0.5f)
+        {
+            const PadKey pad = padOf (key);
+            const int s = (pad.slot >> 2) & 1;
+            shown[s] = pad.slot & 3;
+            shownAt[s] = (int64_t) now;
+            shownShift[s] = (float) pad.shift;
+            snapPitch();
+            if (egMode() != 2)
+                vcfEg.trigger(), vcaEg.trigger();
+            else
+                applyGate();
+            return;
+        }
+        noteOff (key, noteId);
+        if (held == maxHeld)
+        {
+            std::memmove (keys, keys + 1, sizeof (int) * (maxHeld - 1));
+            std::memmove (noteIds, noteIds + 1, sizeof (int32_t) * (maxHeld - 1));
+            --held;
+        }
+        keys[held] = key;
+        noteIds[held] = noteId;
+        ++held;
+        transpose = (float) (key - middleC);
+        snapPitch();
+        vcfEg.trigger(), vcaEg.trigger();
+        applyGate();
+    }
+    void noteOff (int key, int32_t noteId = -1)
+    {
+        int kept = 0;
+        for (int i = 0; i < held; ++i)
+        {
+            const bool matchKey = key < 0 || keys[i] == key;
+            const bool matchId = noteId < 0 || noteIds[i] == noteId;
+            if (! (matchKey && matchId))
+            {
+                keys[kept] = keys[i];
+                noteIds[kept] = noteIds[i];
+                ++kept;
+            }
+        }
+        if (kept == held)
+            return;
+        held = kept;
+        if (held > 0 && transpose != (float) (keys[held - 1] - middleC))
+        {
+            transpose = (float) (keys[held - 1] - middleC);
+            snapPitch();
+        }
+        applyGate();
+    }
+    void allNotesOff()
+    {
+        held = 0;
+        applyGate();
+    }
+
+    // A choke of one key (a host's choke group, or hdslaveOS's silence key by key): the key ends as a note off does,
+    // and once no key is held the voice stops at once, as All Sound Off stops it (the sound was that key's, or a step's,
+    // a pad's or EG: Hold's own). A key under another one still held only leaves the held list. (hdslaveOS sends CC 120
+    // itself straight after its chokes, so there the end is the same as it was.)
+    void choke (int key, int32_t noteId = -1)
+    {
+        const int was = held;
+        noteOff (key, noteId);
+        if (held == 0 && (noteId < 0 ? key >= 0 : (was > 0 || (key >= 0 && knob[ParamId::run] >= 0.5f))))
+            panic();
+    }
+#else
     void noteOn (int key)
     {
         silenced = false; // a fresh note sounds again after a panic
@@ -568,6 +662,7 @@ public:
         if (held == 0)
             panic();
     }
+#endif
 
     // All Sound Off (CC 120, a wildcard choke): silence at once, EG: Hold's drone included — both EGs to
     // rest and the filter and decimator emptied, and the gate stays off until a note, Trigger or an EG-mode
@@ -640,9 +735,18 @@ public:
                     clock (lastClock);
                     continue;
                 }
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+                const double until = ahead - clockSlack;
+                if (until < (double) run)
+                {
+                    const uint32_t c = until > 0.0 ? (uint32_t) until : 0u;
+                    run = (double) c < until ? c + 1 : c;
+                }
+#else
                 const double untilClock = std::ceil (ahead - clockSlack);
                 if (untilClock < (double) run)
                     run = (uint32_t) untilClock;
+#endif
             }
             sound (left, right, run);
             now += run;
@@ -798,7 +902,12 @@ private:
     void retarget()
     {
         using namespace ParamId;
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+        const int octIdx = (int) knob[seqOct];
+        const float octaves = seqOctaves[octIdx < 0 ? 0 : (octIdx > 2 ? 2 : octIdx)];
+#else
         const float octaves = stepOctaves (knob[seqOct]);
+#endif
         const int mode = (int) knob[quantize];
         const float fine = knob[fineTune] * fineTuneCents / 1200.0f;
         for (int n = 0; n < 2; ++n)
@@ -844,6 +953,10 @@ private:
 
     void sound (float* left, float* right, uint32_t frames)
     {
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+        if (! vcaEg.resting())
+            updateDt();
+#endif
         uint32_t i = 0;
         while (i < frames)
         {
@@ -882,6 +995,10 @@ private:
                             smooth[k] = target[k];
                         moving = false;
                     }
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+                    if (! vcaEg.resting())
+                        updateDt();
+#endif
                 }
             }
             float y;
@@ -893,7 +1010,17 @@ private:
             }
             else
             {
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+                float ab[2];
+                for (int s = 0; s < 2; ++s)
+                {
+                    ab[s] = voice();
+                    asm ("" : "+r"(s));
+                }
+                const float a = ab[0], b = ab[1];
+#else
                 const float a = voice(), b = voice();
+#endif
                 // A soft ceiling, so a hot patch rounds off instead of clipping.
                 y = tanhFast (decimator.push (a, b)) * 0.98f;
             }
@@ -904,18 +1031,29 @@ private:
         }
     }
 
+#if defined(__arm__) && defined(NECRONOMICON_SP16)
+    [[gnu::always_inline]] void updateDt()
+    {
+        for (int n = 0; n < 2; ++n)
+            if (smooth[pitch1 + n] != dtFrom[n])
+                dtFrom[n] = smooth[pitch1 + n], dt[n] = clampf (exp2Fast (dtFrom[n]) * invInner, 1.0e-6f, maxDt);
+    }
+#endif
+
     [[gnu::always_inline]] float voice()
     {
         const float eVcf = vcfEg.next();
         if (vcaEg.resting())
             return 0.0f;
         const float eVca = vcaEg.next();
+#if !(defined(__arm__) && defined(NECRONOMICON_SP16))
         // The two VCOs and their subs, summed at their levels; the sum runs a sample behind, finished by the edges'
         // corrections. A VCO's increment, and the filter's gain below, are worked out again only when what they come
         // from moves (the pitch eases only every 8 frames; the cutoff stands still while the VCF EG rests or holds).
         for (int n = 0; n < 2; ++n)
             if (smooth[pitch1 + n] != dtFrom[n])
                 dtFrom[n] = smooth[pitch1 + n], dt[n] = clampf (exp2Fast (dtFrom[n]) * invInner, 1.0e-6f, maxDt);
+#endif
         float before = 0.0f, now = 0.0f;
         const float sum = stepVco (vco[0], wave[0], dt[0], &smooth[level1], before, now) + stepVco (vco[1], wave[1], dt[1], &smooth[level2], before, now);
         const float out = mixHeld + before;
@@ -950,6 +1088,9 @@ private:
     int64_t shownAt[2] {};   // the frame that pad arrived (a pad in Play's own block survives its relocate)
     float shownShift[2] {};  // that pad's bank: 12 semitones a bank above A (below: negative)
     int keys[maxHeld] {};
+#ifdef NECRONOMICON_SP16
+    int32_t noteIds[maxHeld] {};
+#endif
     int held = 0;
     int64_t lastClock = -1, origin = 0, rhythmPosition = 0;
     double countedGrid = 0.25;          // the grid lastClock and origin count on
