@@ -4,6 +4,11 @@
 # 4.8 million cycles, so the share printed assumes about one instruction a cycle (the A55 is in-order).
 #   tools/bench.sh [SECONDS]
 set -eu
+job_hook="${SP16_JOB_HOOK:-${HOME:-}/Library/Application Support/hdslave-development/test-job.sh}"
+if [ -r "$job_hook" ]; then
+    . "$job_hook"
+    sp16_test_job "$(cd "$(dirname "$0")/.." && pwd -P)" --colima exclusive --docker-context "${DOCKER_CONTEXT:-colima-melodee}" -- "$(cd "$(dirname "$0")" && pwd -P)/${0##*/}" "$@"
+fi
 cd "$(dirname "$0")/.."
 CONTEXT=${DOCKER_CONTEXT:-colima-melodee}
 SECONDS_RUN=${1:-4}
