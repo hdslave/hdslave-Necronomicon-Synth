@@ -218,8 +218,8 @@ harmonics, each output stays 45 dB or more below them at 1 and 3 kHz (`tests/uni
 
 | Case | Instructions | Share of one A55 core at 1 instruction a cycle |
 |---|---|---|
-| Everything busy (all six oscillators sounding, the pulse width swept, a high VCO, the sequencers on the subs, resonance, EG: Hold) | about 79,000 | 1.6 % |
-| The default pattern with a shorter decay | about 40,000 | 0.8 % |
+| Everything busy (all six oscillators sounding, the pulse width swept, a high VCO, the sequencers on the subs, resonance, EG: Hold) | about 79,800 | 1.7 % |
+| The default pattern with a shorter decay | about 42,000 | 0.9 % |
 | Stopped | under 600 | 0.01 % |
 
 While the VCA is closed between hits the oscillators and filter are skipped. A VCO's increment and the filter's
