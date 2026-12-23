@@ -1695,7 +1695,9 @@ void testStepPads()
 
 // The drum map hdslaveOS reads from the plug-in's library: in the binary, parsing (16 voices, notes 36-51, named).
 // A note played with Run off transposes both VCOs, and goes on doing so once released (Run on again too). A state or
-// preset loaded then starts from the patch as saved: what the released note left goes. A note still held keeps its pitch.
+// preset loaded then starts from the patch as saved: what the released note left goes. A note still held keeps its pitch,
+// and what it leaves once let go goes too (testLoadUnderHeldNote; EG: Hold has no end to ring out to, so there it goes
+// as the key does).
 void testLoadDropsTransposition()
 {
     std::vector<float> l, r;
@@ -1731,34 +1733,42 @@ void testLoadDropsTransposition()
         a.render (24000, 128, l, r, still);
         return hz (l, 0.0, 0.5);
     };
-    struct Release { const char* name; Send send; };
+    struct Release { const char* name; Send send; bool silences; };
     const std::vector<Release> releases {
-        { "note off", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 36); } },
-        { "note off, every key", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, -1); } },
-        { "MIDI note off", [] (Instance&, Events& e) { e.midi (0, 0x80, 36, 64); } },
-        { "choke", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_CHOKE, 36); } },
-        { "CC 120", [] (Instance&, Events& e) { e.midi (0, 0xb0, 120, 0); } },
-        { "CC 123", [] (Instance&, Events& e) { e.midi (0, 0xb0, 123, 0); } },
+        { "note off", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 36); }, false },
+        { "note off, every key", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, -1); }, false },
+        { "MIDI note off", [] (Instance&, Events& e) { e.midi (0, 0x80, 36, 64); }, false },
+        { "choke", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_CHOKE, 36); }, true },
+        { "CC 120", [] (Instance&, Events& e) { e.midi (0, 0xb0, 120, 0); }, true },
+        { "CC 123", [] (Instance&, Events& e) { e.midi (0, 0xb0, 123, 0); }, false },
     };
     for (const auto& release : releases)
-    {
-        Instance a;
-        a.setup (dronePatch (a, { { "Run", 0.0 } }));
-        const auto saved = save (a);
-        CHECK (near (pitch (a), c5, 0.003));
-        send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 36); });
-        CHECK (near (pitch (a), c5 / 4.0, 0.003));
-        load (a, saved); // held: a load keeps its pitch
-        CHECK (near (pitch (a), c5 / 4.0, 0.003));
-        send (a, release.send); // let go: the pitch stays, until a load
-        CHECK (near (pitch (a), c5 / 4.0, 0.003));
-        load (a, saved);
-        const double after = pitch (a);
-        if (debug) std::printf ("debug load after %s: %.2f Hz\n", release.name, after);
-        CHECK (near (after, c5, 0.003));
-        send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 48); }); // the keys play on from there
-        CHECK (near (pitch (a), c5 / 2.0, 0.003));
-    }
+        for (bool under : { false, true }) // loaded while the key is held too
+        {
+            Instance a;
+            a.setup (dronePatch (a, { { "Run", 0.0 } }));
+            const auto saved = save (a);
+            CHECK (near (pitch (a), c5, 0.003));
+            send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 36); });
+            CHECK (near (pitch (a), c5 / 4.0, 0.003));
+            if (under)
+                load (a, saved); // held: a load keeps its pitch
+            CHECK (near (pitch (a), c5 / 4.0, 0.003));
+            send (a, release.send); // let go: the pitch stays, until a load. Loaded already, the drone is the patch's again
+            a.render (24000, 128, l, r, still); // the drone itself, before pitch()'s Trigger plays anything after it
+            CHECK (release.silences || near (hz (l, 0.0, 0.5), under ? c5 : c5 / 4.0, 0.003));
+            const double let = pitch (a);
+            CHECK (near (let, under ? c5 : c5 / 4.0, 0.003));
+            if (! under)
+                load (a, saved);
+            const double after = pitch (a);
+            if (debug) std::printf ("debug load %s %s: %.2f Hz, then %.2f Hz\n", under ? "under, then" : "after", release.name, let, after);
+            CHECK (near (after, c5, 0.003));
+            send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 48); }); // the keys play on from there
+            CHECK (near (pitch (a), c5 / 2.0, 0.003));
+            send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 48); }); // and leave their pitch as ever
+            CHECK (near (pitch (a), c5 / 2.0, 0.003));
+        }
     // Run on again keeps the note's transposition, a knob or a page's edit too; only a load drops it: this state, and
     // every preset (the same held tone dialled in after it, to measure).
     const auto transposed = [&] (Instance& a) {
@@ -1796,6 +1806,118 @@ void testLoadDropsTransposition()
             heard[after] = pitch (a);
         }
         CHECK (heard[0] > 0.0 && near (heard[1], heard[0], 0.003));
+    }
+}
+
+// A state loaded under a held Run-off note, EG: Off or On: the note keeps its pitch while it is held and as it rings out,
+// to the bit as with no load. Whatever sounds after it plays the patch as loaded: while it still rings or once it is
+// over.
+void testLoadUnderHeldNote()
+{
+    std::vector<float> l, r, rung[2];
+    auto still = [] (uint64_t) { return stopped; };
+    auto playing = [] (uint64_t at) { return playingFrom (0.0, 120.0, 48000.0, at); };
+    using Send = std::function<void (Instance&, Events&)>;
+    auto send = [&] (Instance& a, const Send& what, uint32_t frames = 4096) {
+        a.render (frames, 128, l, r, still, [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) what (a, e); });
+    };
+    auto on = [] (int key) -> Send { return [key] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, key); }; };
+    auto off = [] (int key) -> Send { return [key] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, key); }; };
+    const Send trigger = [] (Instance& a, Events& e) { a.set (e, "Trigger", 1.0); };
+    auto reload = [] (Instance& a) { // the state as it is
+        std::vector<uint8_t> saved;
+        clap_ostream os { &saved, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
+            auto* v = static_cast<std::vector<uint8_t>*> (s->ctx);
+            v->insert (v->end(), (const uint8_t*) d, (const uint8_t*) d + n);
+            return (int64_t) n;
+        } };
+        CHECK (a.state->save (a.plugin, &os));
+        struct Reader { const std::vector<uint8_t>* v; size_t at; } reader { &saved, 0 };
+        clap_istream is { &reader, [] (const clap_istream* s, void* to, uint64_t n) -> int64_t {
+            auto* from = static_cast<Reader*> (s->ctx);
+            const size_t k = std::min<size_t> ((size_t) n, from->v->size() - from->at);
+            std::memcpy (to, from->v->data() + from->at, k);
+            from->at += k;
+            return (int64_t) k;
+        } };
+        CHECK (a.state->load (a.plugin, &is));
+    };
+    auto patch = [] (Instance& a, const char* eg, double decay) {
+        a.setup (dronePatch (a, { { "Run", 0.0 }, { "EG", a.valueOf ("EG", eg) }, { "VCA Decay", decay }, { "Rhythm 1", 1.0 }, { "Rhythm 1 > Seq 1", 1.0 } }));
+    };
+    // What sounds next, and the pitch the patch gives it.
+    struct Next { const char* name; const char* eg; Send send; bool plays, sounds; double hz; };
+    const std::vector<Next> nexts {
+        { "Trigger", "Off", trigger, false, true, c5 },
+        { "Trigger", "On", trigger, false, true, c5 },
+        { "EG: Hold", "On", [] (Instance& a, Events& e) { a.set (e, "EG", a.valueOf ("EG", "Hold")); }, false, true, c5 },
+        { "a pad", "On", [] (Instance& a, Events& e) { a.set (e, "Run", 1.0); e.note (0, CLAP_EVENT_NOTE_ON, 37); }, false, true, c6 },
+        { "a step", "On", [] (Instance& a, Events& e) { a.set (e, "Run", 1.0); }, true, true, c5 },
+        { "Next", "On", [] (Instance& a, Events& e) { a.set (e, "Next", 1.0); }, false, false, c6 },
+        { "Reset", "On", [] (Instance& a, Events& e) { a.set (e, "Reset", 1.0); }, false, false, c5 },
+    };
+    for (const auto& next : nexts)
+        for (double decay : { 0.9, 0.2 }) // still ringing when the next thing sounds, or over
+        {
+            const bool rings = decay > 0.5;
+            if (! rings && ! next.sounds)
+                continue;
+            for (int loaded = 0; loaded < 2; ++loaded)
+            {
+                Instance a;
+                patch (a, next.eg, decay);
+                send (a, on (36));
+                if (loaded)
+                    reload (a);
+                a.render (4096, 128, l, r, still);
+                send (a, off (36), rings ? 24000 : 96000);
+                rung[loaded] = l;
+                if (rings)
+                    CHECK (near (hz (l, 0.0, 0.5), c5 / 4.0, 0.003));
+                CHECK (std::any_of (l.end() - 1000, l.end(), [] (float x) { return x != 0.0f; }) == rings);
+                a.setup ({ { "VCA Decay", 0.9 } }); // long enough to measure
+                a.render (5000, 128, l, r, next.plays ? std::function<Transport (uint64_t)> (playing) : still,
+                          [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) next.send (a, e); });
+                const double got = hz (l, 0.02, 0.1);
+                if (debug) std::printf ("debug %s after a note %s (%s): %.2f Hz\n", next.name, loaded ? "loaded under" : "held", rings ? "ringing" : "over", got);
+                CHECK (near (got, loaded ? next.hz : next.hz / 4.0, 0.01));
+            }
+            CHECK (rung[0] == rung[1]);
+        }
+    // The key let go and a Trigger inside blocks of any size: the same output.
+    std::vector<float> first;
+    for (uint32_t block : { 64u, 1u, 37u, 128u, 4096u })
+    {
+        Instance a;
+        patch (a, "On", 0.7);
+        send (a, on (36));
+        reload (a);
+        a.render (24000, block, l, r, still, [&] (uint64_t at, uint32_t n, Events& e) {
+            if (5000 >= at && 5000 < at + n) e.note ((uint32_t) (5000 - at), CLAP_EVENT_NOTE_OFF, 36);
+            if (12000 >= at && 12000 < at + n) e.param ((uint32_t) (12000 - at), a.id ("Trigger"), 1.0);
+        });
+        if (first.empty())
+            first = l;
+        CHECK (l == first && *std::max_element (l.begin(), l.end()) > 0.0f);
+    }
+    // More keys than one: the pitch goes back to the key held through the load, whose transposition goes once it is let
+    // go too. A key pressed after the load leaves its own, let go last.
+    for (int last : { 36, 48 })
+    {
+        Instance a;
+        patch (a, "On", 0.9);
+        send (a, on (36));
+        reload (a);
+        send (a, on (48));
+        send (a, off (last == 36 ? 48 : 36));
+        a.render (12000, 128, l, r, still);
+        CHECK (near (hz (l, 0.0, 0.25), last == 36 ? c5 / 4.0 : c5 / 2.0, 0.003));
+        send (a, off (last), 12000);
+        CHECK (near (hz (l, 0.0, 0.25), last == 36 ? c5 / 4.0 : c5 / 2.0, 0.003));
+        send (a, trigger, 12000);
+        const double got = hz (l, 0.0, 0.25);
+        if (debug) std::printf ("debug %d let go last: %.2f Hz\n", last, got);
+        CHECK (near (got, last == 36 ? c5 : c5 / 2.0, 0.003));
     }
 }
 
@@ -2781,6 +2903,7 @@ int main (int argc, char** argv)
     testPitch();
     testEnvelopesAndNotes();
     testLoadDropsTransposition();
+    testLoadUnderHeldNote();
     testStepPads();
     testPadMap (argv[1]);
     testExtremes();

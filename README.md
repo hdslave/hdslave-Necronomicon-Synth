@@ -118,7 +118,8 @@ three above A and two below. A bank is an octave: every bank plays the same 16 p
   middle C (note 60), as the panel's VCO 1 input does (normalled to VCO 2), and holds both EGs at the top while it is
   down. Bank B's pad 1 (note 52) plays 52, 16 semitones above bank A's pad 1; the banks are not octaves here. The
   pitch stays where the last note put it, so notes played with Run off transpose the pattern when Run goes on again,
-  until a preset or a state is loaded: that starts from the patch as saved, unless the note is still held.
+  until a preset or a state is loaded: that starts from the patch as saved. A note still held through the load keeps
+  its pitch until it is let go and has rung out (with EG: Hold, until it is let go); what sounds next plays as loaded.
   With EG: Off and the transport stopped, the pads play the synth like a monophonic keyboard.
 - **What 0.3.0 replaced:** before it, with Run on, notes outside 36–51 transposed the running pattern and gated the
   EGs as notes. They are now step pads in their bank (above). A project saved with notes outside 36–51 played while
@@ -267,7 +268,8 @@ notes 36–51, named, the JSON balanced), and the same
 output with pads inside blocks of 1, 37, 128 and 4096 frames, playing and stopped; a preset loaded while playing heard
 exactly as its values sent as events; a choke for one key silencing the voice once no key is held, and leaving a key
 still held sounding; a state or any preset loaded after a Run-off note was let go (every way a host lets go of one)
-sounding untransposed, and one still held keeping its pitch; All Sound Off silencing a Hold drone (All Notes Off not touching it), while
+sounding untransposed, and one still held keeping its pitch and ringing out to the bit as with no load, what sounds
+after it (Trigger, a pad, a step, Next, Reset, EG: Hold) untransposed; All Sound Off silencing a Hold drone (All Notes Off not touching it), while
 playing in EG: On only until the next step, Trigger sounding the drone again, a pad's step ending at a song jump,
 a mid-grid Play landing the same at every block size, a page press the host slept on and one voided by a reset,
 a button's release and a page's value the host refuses (its queue full) sent once at the next block or flush, recordable,
