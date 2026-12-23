@@ -368,4 +368,7 @@ Copy `build/Necronomicon.clap` to `Melodee/Plugins/hdslave/hdslave Necronomicon.
 card's folder), then pick it on an empty track: Stage, Plugin, hdslave, hdslave Necronomicon. It needs only libc and libm, glibc 2.35 or
 newer (the MPC has 2.39); the build is about 1.2 MB.
 
+Copy `assets/picker.png` beside it as `hdslave Necronomicon.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
+ignore it.
+
 Version 0.3.2 (a value a host flushes while the plug-in is inactive reaches the engine at once, as the same value loaded from a state does, where 0.3.1 eased to it at the first block) passed the Linux host tests above; hdslaveOS never calls that flush, so on the MPC nothing changes. Version 0.3.1 (reports a host refuses are kept and sent again, and a button pressed while inactive reports its release; 0 of 50 fingerprints moved) passed the Linux host tests above. hdslaveOS and Melodee accept every report and never call the parameter flush, so on the MPC nothing changes: this is for desktop and other CLAP hosts. Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed them too. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.
