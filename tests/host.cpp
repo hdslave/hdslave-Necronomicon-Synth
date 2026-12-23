@@ -1694,6 +1694,111 @@ void testStepPads()
 }
 
 // The drum map hdslaveOS reads from the plug-in's library: in the binary, parsing (16 voices, notes 36-51, named).
+// A note played with Run off transposes both VCOs, and goes on doing so once released (Run on again too). A state or
+// preset loaded then starts from the patch as saved: what the released note left goes. A note still held keeps its pitch.
+void testLoadDropsTransposition()
+{
+    std::vector<float> l, r;
+    auto save = [] (Instance& a) {
+        std::vector<uint8_t> saved;
+        clap_ostream os { &saved, [] (const clap_ostream* s, const void* d, uint64_t n) -> int64_t {
+            auto* v = static_cast<std::vector<uint8_t>*> (s->ctx);
+            v->insert (v->end(), (const uint8_t*) d, (const uint8_t*) d + n);
+            return (int64_t) n;
+        } };
+        CHECK (a.state->save (a.plugin, &os));
+        return saved;
+    };
+    auto load = [] (Instance& a, const std::vector<uint8_t>& saved) {
+        struct Reader { const std::vector<uint8_t>* v; size_t at; } reader { &saved, 0 };
+        clap_istream is { &reader, [] (const clap_istream* s, void* to, uint64_t n) -> int64_t {
+            auto* from = static_cast<Reader*> (s->ctx);
+            const size_t k = std::min<size_t> ((size_t) n, from->v->size() - from->at);
+            std::memcpy (to, from->v->data() + from->at, k);
+            from->at += k;
+            return (int64_t) k;
+        } };
+        CHECK (a.state->load (a.plugin, &is));
+    };
+    auto still = [] (uint64_t) { return stopped; };
+    using Send = std::function<void (Instance&, Events&)>;
+    auto send = [&] (Instance& a, const Send& what) {
+        a.render (4096, 128, l, r, still, [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) what (a, e); });
+    };
+    // The held tone's pitch: EG: Hold sounds on after the note; Trigger opens the VCA again after a silence.
+    auto pitch = [&] (Instance& a) {
+        send (a, [] (Instance& i, Events& e) { i.set (e, "Trigger", 1.0); });
+        a.render (24000, 128, l, r, still);
+        return hz (l, 0.0, 0.5);
+    };
+    struct Release { const char* name; Send send; };
+    const std::vector<Release> releases {
+        { "note off", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 36); } },
+        { "note off, every key", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, -1); } },
+        { "MIDI note off", [] (Instance&, Events& e) { e.midi (0, 0x80, 36, 64); } },
+        { "choke", [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_CHOKE, 36); } },
+        { "CC 120", [] (Instance&, Events& e) { e.midi (0, 0xb0, 120, 0); } },
+        { "CC 123", [] (Instance&, Events& e) { e.midi (0, 0xb0, 123, 0); } },
+    };
+    for (const auto& release : releases)
+    {
+        Instance a;
+        a.setup (dronePatch (a, { { "Run", 0.0 } }));
+        const auto saved = save (a);
+        CHECK (near (pitch (a), c5, 0.003));
+        send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 36); });
+        CHECK (near (pitch (a), c5 / 4.0, 0.003));
+        load (a, saved); // held: a load keeps its pitch
+        CHECK (near (pitch (a), c5 / 4.0, 0.003));
+        send (a, release.send); // let go: the pitch stays, until a load
+        CHECK (near (pitch (a), c5 / 4.0, 0.003));
+        load (a, saved);
+        const double after = pitch (a);
+        if (debug) std::printf ("debug load after %s: %.2f Hz\n", release.name, after);
+        CHECK (near (after, c5, 0.003));
+        send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 48); }); // the keys play on from there
+        CHECK (near (pitch (a), c5 / 2.0, 0.003));
+    }
+    // Run on again keeps the note's transposition, a knob or a page's edit too; only a load drops it: this state, and
+    // every preset (the same held tone dialled in after it, to measure).
+    const auto transposed = [&] (Instance& a) {
+        a.setup (dronePatch (a, { { "Run", 0.0 } }));
+        send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 36); });
+        send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 36); });
+        a.setup ({ { "Run", 1.0 } });
+    };
+    {
+        Instance a;
+        transposed (a);
+        const auto saved = save (a);
+        a.setup ({ { "Rhythm 1", 5.0 } });
+        if (const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP)))
+        {
+            for (const melodee_screen_input_t e : { melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 }, melodee_screen_input_t { MELODEE_SCREEN_PUSH, 0, 0 },
+                                                     melodee_screen_input_t { MELODEE_SCREEN_WHEEL, 2, 0 } })
+                CHECK (screen->input (a.plugin, &e));
+            CHECK (a.value ("Rhythm 3") == 7.0);
+        }
+        CHECK (near (pitch (a), c5 / 4.0, 0.003));
+        load (a, saved);
+        CHECK (near (pitch (a), c5, 0.003));
+    }
+    for (const char* key : { "default", "subharmonic-chords", "polyrhythm-bass", "pwm-pad", "sub-arp", "hold-drone" })
+    {
+        double heard[2] {};
+        for (int after = 0; after < 2; ++after)
+        {
+            Instance a;
+            if (after) transposed (a);
+            CHECK (a.loadPreset (key));
+            a.render (4096, 128, l, r, still);
+            a.setup (dronePatch (a));
+            heard[after] = pitch (a);
+        }
+        CHECK (heard[0] > 0.0 && near (heard[1], heard[0], 0.003));
+    }
+}
+
 void testPadMap (const char* path)
 {
     FILE* f = std::fopen (path, "rb");
@@ -2547,6 +2652,89 @@ void testScreenReportRetry()
     }
 }
 
+// A page edit and the host's own value (a pot, automation) for the same parameter in one block or flush: the engine
+// takes the host's last, so the host is not told the page's older one after it, and both end on the host's value. The
+// host applies its own as it sends it, and what the plug-in tells it after that. A button is not a value: a release
+// still waiting is told though the host presses the button again, so each press has its release.
+void testPageEditWithHostValue()
+{
+    enum class How { process, flush, flushNoQueue, inactiveFlush, inactiveFlushNoQueue };
+    struct Case { How how; uint32_t at; };
+    for (const Case c : { Case { How::process, 0 }, Case { How::process, 50 }, Case { How::flush, 0 }, Case { How::flushNoQueue, 0 },
+                          Case { How::inactiveFlush, 0 }, Case { How::inactiveFlushNoQueue, 0 } })
+    {
+        Instance a;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        const bool active = c.how == How::process || c.how == How::flush || c.how == How::flushNoQueue;
+        const bool queue = c.how != How::flushNoQueue && c.how != How::inactiveFlushNoQueue;
+        a.setup ({});
+        if (! active)
+        {
+            a.plugin->stop_processing (a.plugin);
+            a.plugin->deactivate (a.plugin);
+        }
+        auto input = [&] (uint32_t kind, int v) {
+            const melodee_screen_input_t e { kind, v, 0 };
+            CHECK (screen->input (a.plugin, &e));
+        };
+        input (MELODEE_SCREEN_WHEEL, 2);
+        input (MELODEE_SCREEN_PUSH, 0);
+        input (MELODEE_SCREEN_WHEEL, 2);
+        const auto rhythm = a.id ("Rhythm 3");
+        CHECK (a.value ("Rhythm 3") == 7.0);
+        std::vector<float> l, r;
+        double shown = -1.0; // the host's own copy
+        long told = 0;
+        auto call = [&] (bool own) {
+            OutEvents out;
+            auto add = [&] (Events& e) {
+                if (own) e.param (c.at, rhythm, 11.0), shown = 11.0;
+                e.param (c.at, a.id ("Volume"), 0.5);
+            };
+            if (c.how == How::process)
+                a.render (128, 128, l, r, [] (uint64_t) { return stopped; }, [&] (uint64_t, uint32_t, Events& e) { add (e); }, &out);
+            else
+            {
+                Events e;
+                add (e);
+                a.params->flush (a.plugin, &e.in, queue || ! own ? &out.out : nullptr);
+            }
+            told = 0;
+            for (const auto& [id, v] : out.values)
+                if (id == rhythm) shown = v, ++told;
+        };
+        call (true);
+        CHECK (shown == 11.0 && a.value ("Rhythm 3") == 11.0);
+        call (false);
+        call (false);
+        CHECK (shown == 11.0 && a.value ("Rhythm 3") == 11.0);
+        // The page's next edit is told as ever.
+        input (MELODEE_SCREEN_WHEEL, 1);
+        call (false);
+        CHECK (told == 1 && shown == 12.0 && a.value ("Rhythm 3") == 12.0);
+        if (! active)
+        {
+            CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
+            CHECK (a.plugin->start_processing (a.plugin));
+        }
+    }
+}
+void testReleaseBeforeNextPress()
+{
+    Instance a;
+    const auto button = a.id ("Next");
+    std::vector<float> l, r;
+    OutEvents out;
+    auto press = [&] (uint32_t at) {
+        a.render (128, 128, l, r, playingFromTop, [&] (uint64_t, uint32_t, Events& e) { e.param (at, button, 1.0); }, &out);
+    };
+    out.rejectedParam = button;
+    press (17);
+    out.rejectedParam = CLAP_INVALID_ID;
+    press (30);
+    CHECK (out.count (button, 0.0) == 2 && out.times == (std::vector<uint32_t> { 0, 30 }));
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3)
@@ -2592,6 +2780,7 @@ int main (int argc, char** argv)
     testBlockSizes();
     testPitch();
     testEnvelopesAndNotes();
+    testLoadDropsTransposition();
     testStepPads();
     testPadMap (argv[1]);
     testExtremes();
@@ -2601,7 +2790,8 @@ int main (int argc, char** argv)
     testInactiveButtonRelease();
     testFlushedLikeState();
     testNullFlushNoLoop();
-    if (! sp16Edition) testScreenReportRetry();
+    testReleaseBeforeNextPress();
+    if (! sp16Edition) testScreenReportRetry(), testPageEditWithHostValue();
     demos (argv[2]);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);

@@ -667,6 +667,16 @@ public:
     }
 #endif
 
+    // A state or preset was loaded: it starts from the patch as saved, so the transposition a released note left goes (a
+    // note still held keeps its pitch). Over a sound still ringing the pitch eases there, as every loaded value does.
+    void loaded()
+    {
+        if (held > 0 || transpose == 0.0f)
+            return;
+        transpose = 0.0f;
+        dirty = true;
+    }
+
     // All Sound Off (CC 120, a wildcard choke): silence at once, EG: Hold's drone included — both EGs to
     // rest and the filter and decimator emptied, and the gate stays off until a note, Trigger or an EG-mode
     // change sounds again. Sequencer clocks in EG: On are not gated on `silenced`: while playing, the next

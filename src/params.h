@@ -10,7 +10,7 @@
 #include <strings.h>
 
 #ifndef NECRONOMICON_VERSION
-#define NECRONOMICON_VERSION "0.3.2"
+#define NECRONOMICON_VERSION "0.3.3"
 #endif
 
 namespace necronomicon

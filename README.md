@@ -117,7 +117,8 @@ three above A and two below. A bank is an octave: every bank plays the same 16 p
 - **Run off:** every note plays its own pitch, exactly as before 0.3.0: it moves both VCOs by its distance from
   middle C (note 60), as the panel's VCO 1 input does (normalled to VCO 2), and holds both EGs at the top while it is
   down. Bank B's pad 1 (note 52) plays 52, 16 semitones above bank A's pad 1; the banks are not octaves here. The
-  pitch stays where the last note put it, so notes played with Run off transpose the pattern when Run goes on again.
+  pitch stays where the last note put it, so notes played with Run off transpose the pattern when Run goes on again,
+  until a preset or a state is loaded: that starts from the patch as saved, unless the note is still held.
   With EG: Off and the transport stopped, the pads play the synth like a monophonic keyboard.
 - **What 0.3.0 replaced:** before it, with Run on, notes outside 36–51 transposed the running pattern and gated the
   EGs as notes. They are now step pads in their bank (above). A project saved with notes outside 36–51 played while
@@ -265,12 +266,14 @@ and 20 at their own pitch as before 0.3.0, Run off (the pads notes again, held a
 notes 36–51, named, the JSON balanced), and the same
 output with pads inside blocks of 1, 37, 128 and 4096 frames, playing and stopped; a preset loaded while playing heard
 exactly as its values sent as events; a choke for one key silencing the voice once no key is held, and leaving a key
-still held sounding; All Sound Off silencing a Hold drone (All Notes Off not touching it), while
+still held sounding; a state or any preset loaded after a Run-off note was let go (every way a host lets go of one)
+sounding untransposed, and one still held keeping its pitch; All Sound Off silencing a Hold drone (All Notes Off not touching it), while
 playing in EG: On only until the next step, Trigger sounding the drone again, a pad's step ending at a song jump,
 a mid-grid Play landing the same at every block size, a page press the host slept on and one voided by a reset,
 a button's release and a page's value the host refuses (its queue full) sent once at the next block or flush, recordable,
 with a request to be run (or flushed, inactive) and never a flush asked from an inactive flush with no queue, the retry pressing
-nothing again and a release still sent after a preset load, a button pressed in an inactive flush acting not at all but
+nothing again and a release still sent after a preset load, a page's value not told over one the host sets for the same parameter in the same
+block or flush (both end on the host's), a button pressed in an inactive flush acting not at all but
 reporting its release (a value under 0.5 reporting nothing), hostile tempos (0, 2000, nan, infinite) and sample rates, a state from a newer version refused, nan/inf text refused;
 and finite, bounded output at 60 random and extreme settings, never stuck at the ceiling (what a NaN inside would
 give).
@@ -285,8 +288,8 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.2-sp16.3` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
-with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.2 (the same
+Version `0.3.3-sp16.1` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
+with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.3 (the same
 CLAP id), built with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13. In place of
 the MPC page it draws a 780 x 285 touch page of its own and offers twelve encoder pages (`clap.remote-controls`); the
 [control guide](docs/control-guides/sp16/README.md) shows them. **Not yet run on an SP-16, and not listened to:**
@@ -296,7 +299,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.2-sp16.3.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.1.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -371,4 +374,4 @@ newer (the MPC has 2.39); the build is about 1.2 MB.
 Copy `assets/picker.png` beside it as `hdslave Necronomicon.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
 ignore it.
 
-Version 0.3.2 (a value a host flushes while the plug-in is inactive reaches the engine at once, as the same value loaded from a state does, where 0.3.1 eased to it at the first block) passed the Linux host tests above; hdslaveOS never calls that flush, so on the MPC nothing changes. Version 0.3.1 (reports a host refuses are kept and sent again, and a button pressed while inactive reports its release; 0 of 50 fingerprints moved) passed the Linux host tests above. hdslaveOS and Melodee accept every report and never call the parameter flush, so on the MPC nothing changes: this is for desktop and other CLAP hosts. Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed them too. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.
+Version 0.3.3 (a state or preset loaded after a Run-off note was let go no longer plays transposed by it; a page's value is not told over one the host sets in the same block; 0 of 50 fingerprints moved) passed the Linux host tests above. Version 0.3.2 (a value a host flushes while the plug-in is inactive reaches the engine at once, as the same value loaded from a state does, where 0.3.1 eased to it at the first block) passed the Linux host tests above; hdslaveOS never calls that flush, so on the MPC nothing changes. Version 0.3.1 (reports a host refuses are kept and sent again, and a button pressed while inactive reports its release; 0 of 50 fingerprints moved) passed the Linux host tests above. hdslaveOS and Melodee accept every report and never call the parameter flush, so on the MPC nothing changes: this is for desktop and other CLAP hosts. Version 0.3.0 (the drum map and the pad banks; 15 of 49 fingerprints moved, every one a scenario playing notes outside 36–51 with Run on, and 1 added) passed them too. Melodee 0.7.1 and hdslaveOS both rendered its custom screen at 0.2.3; the page is unchanged since. Not yet run on the MPC: the drum map, the banks and − / + are untested on the device.
