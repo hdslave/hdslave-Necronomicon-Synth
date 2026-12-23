@@ -352,8 +352,10 @@ struct RetryInstance
     }
 };
 
+int checks = 0; // retryCheck's, told at the end
 bool retryCheck (bool ok, const char* what, const char* detail = "")
 {
+    ++checks;
     if (!ok) std::fprintf (stderr, "FAIL: %s %s\n", what, detail);
     return ok;
 }
@@ -606,6 +608,291 @@ bool testFlushedLikeState (const clap_plugin_entry_t* entry)
                        detail);
 }
 
+// A page edit and the host's own value (automation) for the same parameter in one block or flush: the engine and the
+// host end on the same value. The host applies its own as it sends it, and what the plug-in tells it after that.
+bool testPageEditWithHostValue (const clap_plugin_entry_t* inner)
+{
+    if (!inner) return true; // told as skipped by testReportRetry
+    bool ok = true;
+    struct Case { const char* name; bool process, active; uint32_t at; };
+    for (const Case c : { Case { "a block, frame 0", true, true, 0 }, Case { "a block, frame 50", true, true, 50 },
+                          Case { "an active flush", false, true, 0 }, Case { "an inactive flush", false, false, 0 } })
+    {
+        RetryInstance a (inner);
+        if (!retryCheck (a.ok(), "page edit and host value: plug-in")) return false;
+        const auto* screen = static_cast<const melodee_screen_t*> (a.plug->get_extension (a.plug, MELODEE_SCREEN_CLAP));
+        if (!retryCheck (screen && screen->input, "page edit and host value: screen")) return false;
+        if (!c.active) a.deactivate();
+        auto input = [&] (uint32_t kind, int v) { const melodee_screen_input_t e { kind, v, 0 }; return screen->input (a.plug, &e); };
+        ok &= retryCheck (input (MELODEE_SCREEN_WHEEL, 2) && input (MELODEE_SCREEN_PUSH, 0) && input (MELODEE_SCREEN_WHEEL, 2),
+                          "page edit and host value: input", c.name);
+        const clap_id rhythm = a.id ("Rhythm 3");
+        ok &= retryCheck (a.value (rhythm) == 7.0, "page edit and host value: the page set Rhythm 3", c.name);
+        double shown = -1.0; // the host's own copy
+        auto call = [&] (bool own) {
+            ParamIn in;
+            RetryOut out;
+            if (own) in.add (c.at, rhythm, 5.0), shown = 5.0;
+            if (c.process) a.block (&in.list, &out.list);
+            else a.params->flush (a.plug, &in.list, &out.list);
+            for (const auto& v : out.values) if (v.first == rhythm) shown = v.second;
+        };
+        call (true);
+        ok &= retryCheck (shown == 5.0 && a.value (rhythm) == 5.0, "the host's value is the last both heard:", c.name);
+        call (false);
+        ok &= retryCheck (shown == 5.0 && a.value (rhythm) == 5.0, "...and stays:", c.name);
+        ok &= retryCheck (input (MELODEE_SCREEN_WHEEL, 2), "page edit and host value: next input", c.name);
+        call (false);
+        ok &= retryCheck (shown == 7.0 && a.value (rhythm) == 7.0, "the page's next edit is told as ever:", c.name);
+    }
+    return ok;
+}
+
+// The desktop panel's own edit (a knob dragged) and the host's value for the same parameter in one call. The panel's
+// goes in at frame 0, after the host's own events there, so the host's value later in the call is the last the plug-in
+// takes: the panel's older one is not told. Drags the first control found on the panel that moves a parameter.
+bool testPanelEditWithHostValue (const clap_plugin_entry_t* entry)
+{
+    struct Panel : RetryInstance
+    {
+        const hdslave_desktop_debug_api_t* debug = nullptr;
+        explicit Panel (const clap_plugin_entry_t* e) : RetryInstance (e)
+        {
+            if (!ok()) return;
+            debug = static_cast<const hdslave_desktop_debug_api_t*> (plug->get_extension (plug, "com.hdslave.desktop.debug/1"));
+            int w = 0, h = 0;
+            if (debug && !(debug->ui_open (plug) && debug->ui_render (plug, 1352, 708, 1, &w, &h))) debug = nullptr;
+        }
+        ~Panel() { if (debug) debug->ui_close (plug); }
+        void drag (float x, float y)
+        {
+            debug->ui_mouse (plug, 0, x, y, 0, 0, 0, 1);
+            debug->ui_mouse (plug, 1, x, y - 12.0f, 0, 0, 0, 1);
+            debug->ui_mouse (plug, 2, x, y - 12.0f, 0, 0, 0, 1);
+        }
+        void call (bool process, ParamIn& in, RetryOut& out)
+        {
+            if (process) block (&in.list, &out.list);
+            else params->flush (plug, &in.list, &out.list);
+        }
+    };
+    // A continuous parameter's knob: one drag, its values told.
+    float atX = 0.0f, atY = 0.0f;
+    clap_id id = CLAP_INVALID_ID;
+    for (float y = 40.0f; y < 700.0f && id == CLAP_INVALID_ID; y += 24.0f)
+        for (float x = 24.0f; x < 1340.0f && id == CLAP_INVALID_ID; x += 48.0f)
+        {
+            Panel a (entry);
+            if (!retryCheck (a.ok() && a.debug, "panel edit and host value: panel")) return false;
+            ParamIn none;
+            RetryOut out;
+            a.drag (x, y);
+            a.call (true, none, out);
+            clap_param_info_t info {};
+            for (uint32_t i = 0; !out.values.empty() && i < a.params->count (a.plug); ++i)
+                if (a.params->get_info (a.plug, i, &info) && info.id == out.values.back().first && !(info.flags & CLAP_PARAM_IS_STEPPED)
+                    && info.min_value == 0.0 && info.max_value == 1.0 && out.values.back().second != info.default_value)
+                    atX = x, atY = y, id = info.id;
+        }
+    if (!retryCheck (id != CLAP_INVALID_ID, "panel edit and host value: no knob found")) return false;
+    bool ok = true;
+    struct Case { const char* name; bool process; uint32_t at; bool hostEnds; };
+    for (const Case c : { Case { "a block, frame 0", true, 0, false }, Case { "a block, frame 50", true, 50, true },
+                          Case { "a flush, time 0", false, 0, false }, Case { "a flush, time 50", false, 50, true } })
+    {
+        Panel a (entry);
+        if (!retryCheck (a.ok() && a.debug, "panel edit and host value: panel")) return false;
+        const double own = 0.123;
+        auto same = [] (double x, double y) { return std::fabs (x - y) < 1.0e-6; };
+        ParamIn in, none;
+        RetryOut out;
+        in.add (c.at, id, own);
+        a.drag (atX, atY);
+        a.call (c.process, in, out);
+        double shown = own; // the host applies its own as it sends it, then what it is told
+        for (const auto& v : out.values) if (v.first == id) shown = v.second;
+        ok &= retryCheck (same (shown, a.value (id)) && same (shown, own) == c.hostEnds, "the panel's edit and the host's value end the same:", c.name);
+        RetryOut next;
+        a.drag (atX, atY); // the panel's next edit is told as ever
+        a.call (c.process, none, next);
+        ok &= retryCheck (!next.values.empty() && next.values.back().first == id && same (next.values.back().second, a.value (id))
+                              && !same (a.value (id), own), "the panel's next edit is told:", c.name);
+    }
+    // A mapped controller's value (CC 20 at full, at frame 30) the same way: the state's last 128 words are the map.
+    Panel a (entry);
+    const auto* state = static_cast<const clap_plugin_state_t*> (a.plug->get_extension (a.plug, CLAP_EXT_STATE));
+    Bytes saved;
+    clap_ostream_t os { &saved, Bytes::write };
+    clap_istream_t is { &saved, Bytes::read };
+    if (!retryCheck (state->save (a.plug, &os) && saved.data.size() > 512, "controller and host value:", "state save")) return false;
+    std::memcpy (saved.data.data() + saved.data.size() - 512 + 20 * 4, &id, 4);
+    ok &= retryCheck (state->load (a.plug, &is), "controller and host value:", "state load");
+    for (const uint32_t at : { 10u, 30u, 50u })
+    {
+        clap_event_midi_t cc {};
+        cc.header = { sizeof (cc), 30, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+        cc.data[0] = 0xb0, cc.data[1] = 20, cc.data[2] = 127;
+        ParamIn host;
+        host.add (at, id, 0.123);
+        const clap_event_header_t* events[2] = { &cc.header, &host.events[0].header };
+        if (at <= 30) std::swap (events[0], events[1]);
+        const clap_input_events_t in { events, [] (const clap_input_events_t*) -> uint32_t { return 2; },
+                                       [] (const clap_input_events_t* l, uint32_t i) { return static_cast<const clap_event_header_t**> (l->ctx)[i]; } };
+        RetryOut out;
+        a.block (&in, &out.list);
+        double shown = 0.123;
+        for (const auto& v : out.values) if (v.first == id) shown = v.second;
+        const char* when = at > 30 ? "the host's after" : at < 30 ? "the host's before" : "on one frame";
+        ok &= retryCheck (std::fabs (a.value (id) - (at > 30 ? 0.123 : 1.0)) < 1.0e-6, "the later of a controller and the host's value stands:", when);
+        ok &= retryCheck (std::fabs (shown - a.value (id)) < 1.0e-6, "a controller and the host's value end the same:", when);
+    }
+    return ok;
+}
+
+// A note moves the pitch, and it stays there once let go. A state loaded then starts from the patch as saved: what a
+// released note left goes. A note still held keeps its pitch, and rings out at it to the bit as with no load; what
+// sounds after it (at once, with EG: Hold, which has no end to ring out to) plays the patch as loaded.
+bool testLoadDropsTransposition (const clap_plugin_entry_t* entry)
+{
+    struct Event { int type, key; uint8_t midi[3]; }; // a note event's type, or -1: a MIDI message
+    // `frames` in blocks of 128, stopped or playing from the top (120 BPM), one event at the first frame.
+    auto play = [] (RetryInstance& a, uint32_t frames, const Event* event = nullptr, bool playing = false) {
+        std::vector<float> l (frames), r (frames);
+        for (uint32_t at = 0; at + 128 <= frames; at += 128)
+        {
+            clap_event_note_t note {};
+            clap_event_midi_t midi {};
+            const clap_event_header_t* first = nullptr;
+            if (at == 0 && event && event->type >= 0)
+            {
+                note.header = { sizeof (note), 0, CLAP_CORE_EVENT_SPACE_ID, uint16_t (event->type), 0 };
+                note.note_id = -1, note.key = int16_t (event->key), note.velocity = 0.8;
+                first = &note.header;
+            }
+            else if (at == 0 && event)
+            {
+                midi.header = { sizeof (midi), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+                std::copy (event->midi, event->midi + 3, midi.data);
+                first = &midi.header;
+            }
+            const clap_input_events_t in { const_cast<clap_event_header_t*> (first),
+                                           [] (const clap_input_events_t* e) -> uint32_t { return e->ctx ? 1 : 0; },
+                                           [] (const clap_input_events_t* e, uint32_t) { return static_cast<const clap_event_header_t*> (e->ctx); } };
+            RetryOut out;
+            clap_event_transport_t t {};
+            t.header = { sizeof (t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };
+            t.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | (playing ? CLAP_TRANSPORT_IS_PLAYING : 0);
+            t.tempo = 120.0;
+            t.song_pos_beats = playing ? clap_beattime (std::llround (double (at) / 24000.0 * double (CLAP_BEATTIME_FACTOR))) : 0;
+            float* outs[2] = { l.data() + at, r.data() + at };
+            clap_audio_buffer_t buffer { outs, nullptr, 2, 0, 0 };
+            clap_process_t proc {};
+            proc.frames_count = 128;
+            proc.transport = &t;
+            proc.audio_outputs = &buffer;
+            proc.audio_outputs_count = 1;
+            proc.in_events = &in;
+            proc.out_events = &out.list;
+            a.plug->process (a.plug, &proc);
+        }
+        return l;
+    };
+    auto hz = [] (const std::vector<float>& x, size_t from) {
+        double first = -1.0, last = -1.0;
+        long periods = -1;
+        for (size_t i = from + 1; i < x.size(); ++i)
+            if (x[i - 1] <= 0.0f && x[i] > 0.0f)
+            {
+                last = double (i - 1) + double (x[i - 1]) / (double (x[i - 1]) - double (x[i]));
+                if (first < 0.0) first = last;
+                ++periods;
+            }
+        return periods > 0 ? periods * 48000.0 / (last - first) : 0.0;
+    };
+    auto near = [] (double got, double want) { return std::fabs (got / want - 1.0) < 0.01; };
+    auto set = [] (RetryInstance& a, std::initializer_list<std::pair<const char*, double>> values) {
+        ParamIn in;
+        RetryOut out;
+        for (const auto& v : values) in.add (0, a.id (v.first), v.second);
+        a.block (&in.list, &out.list);
+    };
+    auto choice = [] (RetryInstance& a, const char* name, const char* text) {
+        double v = -1.0;
+        a.params->text_to_value (a.plug, a.id (name), text, &v);
+        return v;
+    };
+    auto reload = [] (RetryInstance& a) { // the state as it is
+        const auto* state = static_cast<const clap_plugin_state_t*> (a.plug->get_extension (a.plug, CLAP_EXT_STATE));
+        Bytes saved;
+        clap_ostream_t os { &saved, Bytes::write };
+        clap_istream_t is { &saved, Bytes::read };
+        return retryCheck (state && state->save (a.plug, &os) && state->load (a.plug, &is), "load after a note:", "state round trip");
+    };
+    // VCO 1 alone, square, at C5; Rhythm 1 steps Seq 1, whose steps are all at 0.
+    const double c5 = 523.2511;
+    auto patch = [&] (RetryInstance& a, const char* eg, double decay) {
+        for (const char* r : { "Rhythm 1 > Seq 1", "Rhythm 2 > Seq 1", "Rhythm 3 > Seq 1", "Rhythm 4 > Seq 1", "Rhythm 1 > Seq 2",
+                               "Rhythm 2 > Seq 2", "Rhythm 3 > Seq 2", "Rhythm 4 > Seq 2" })
+            set (a, { { r, std::strcmp (r, "Rhythm 1 > Seq 1") == 0 ? 1.0 : 0.0 } });
+        set (a, { { "Rhythm 1", 1.0 }, { "VCO 1 Freq", 0.25 }, { "VCO 1 Level", 1.0 }, { "VCO 1 Sub 1 Level", 0.0 }, { "VCO 1 Sub 2 Level", 0.0 },
+                  { "VCO 2 Level", 0.0 }, { "VCO 2 Sub 1 Level", 0.0 }, { "VCO 2 Sub 2 Level", 0.0 }, { "VCO 1 Wave", choice (a, "VCO 1 Wave", "Square") },
+                  { "Quantize", choice (a, "Quantize", "12-ET") }, { "Seq 1 Step 1", 0.0 }, { "Seq 1 Step 2", 0.0 }, { "Seq 1 Step 3", 0.0 },
+                  { "Seq 1 Step 4", 0.0 }, { "Cutoff", 1.0 }, { "Resonance", 0.0 }, { "VCF EG Amt", 0.0 }, { "EG", choice (a, "EG", eg) },
+                  { "VCA Decay", decay }, { "Volume", 0.6 } });
+    };
+    auto pitch = [&] (RetryInstance& a) { return hz (play (a, 128 * 100), 4000); };
+    const Event on { CLAP_EVENT_NOTE_ON, 36, {} }, off { CLAP_EVENT_NOTE_OFF, 36, {} }, other { CLAP_EVENT_NOTE_OFF, 40, {} }, on48 { CLAP_EVENT_NOTE_ON, 48, {} };
+    struct Release { const char* name; Event event; };
+    bool ok = true;
+    // EG: Hold, the key let go before the load, or loaded over while held.
+    for (const Release& release : { Release { "note off", off }, Release { "note off, every key", { CLAP_EVENT_NOTE_OFF, -1, {} } },
+                                    Release { "choke", { CLAP_EVENT_NOTE_CHOKE, 36, {} } }, Release { "MIDI note off", { -1, 0, { 0x80, 36, 64 } } },
+                                    Release { "MIDI note on at 0", { -1, 0, { 0x90, 36, 0 } } }, Release { "CC 120", { -1, 0, { 0xb0, 120, 0 } } },
+                                    Release { "CC 123", { -1, 0, { 0xb0, 123, 0 } } } })
+        for (const bool under : { false, true })
+        {
+            RetryInstance a (entry);
+            if (!retryCheck (a.ok(), "load after a note: plug-in")) return false;
+            patch (a, "Hold", 0.5);
+            ok &= retryCheck (near (pitch (a), c5), "load after a note: the patch's pitch before", release.name);
+            play (a, 1280, &on);
+            play (a, 1280, &other); // another key let go is not it
+            if (under) ok &= reload (a);
+            ok &= retryCheck (near (pitch (a), c5 / 4.0), "a held note keeps its pitch:", release.name);
+            play (a, 1280, &release.event);
+            ok &= retryCheck (near (pitch (a), under ? c5 : c5 / 4.0), under ? "let go after a load, the drone is the patch's:" : "let go, the pitch stays:", release.name);
+            ok &= reload (a);
+            ok &= retryCheck (near (pitch (a), c5), "a load after a note plays as saved:", release.name);
+            play (a, 1280, &on48);
+            ok &= retryCheck (near (pitch (a), c5 / 2.0), "the keys play on from there:", release.name);
+        }
+    // On the envelope: loaded under the held note, which rings out as it was.
+    enum class Then { trigger, hold, step };
+    struct Next { const char* name; Then then; };
+    for (const Next next : { Next { "Trigger", Then::trigger }, Next { "EG: Hold", Then::hold }, Next { "a step", Then::step } })
+        for (const double decay : { 0.9, 0.2 }) // still ringing when the next thing sounds, or over
+        {
+            std::vector<float> rung[2];
+            for (int loaded = 0; loaded < 2; ++loaded)
+            {
+                RetryInstance a (entry);
+                if (!retryCheck (a.ok(), "load under a note: plug-in")) return false;
+                patch (a, "On", decay);
+                play (a, 4096, &on);
+                if (loaded) ok &= reload (a);
+                play (a, 4096);
+                rung[loaded] = play (a, decay > 0.5 ? 128 * 188 : 128 * 750, &off);
+                set (a, { { "VCA Decay", 0.9 } }); // long enough to measure
+                if (next.then == Then::trigger) set (a, { { "Trigger", 1.0 } });
+                if (next.then == Then::hold) set (a, { { "EG", choice (a, "EG", "Hold") } });
+                const double got = hz (play (a, 128 * 40, nullptr, next.then == Then::step), 1000);
+                ok &= retryCheck (near (got, loaded ? c5 : c5 / 4.0), loaded ? "after a note loaded under, as loaded:" : "after a note, at its pitch:", next.name);
+            }
+            ok &= retryCheck (rung[0] == rung[1], "a note loaded under rings out as it was, before", next.name);
+        }
+    return ok;
+}
+
 bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 {
     std::string baseName;
@@ -843,8 +1130,13 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     // 7. Values flushed while inactive sound as the same values loaded from a state
     const bool flushed = retried && testFlushedLikeState (entry);
     if (flushed) std::printf ("PASS  %-22s  values flushed while inactive play as the same values loaded\n", desc->name);
+
+    // 8. A page or panel edit against the host's own value in one call, and a load after or under a note
+    checks = 0;
+    const bool page = testPageEditWithHostValue (innerEntry), panel = testPanelEditWithHostValue (entry), notes = testLoadDropsTransposition (entry);
+    std::printf ("%s  %-22s  edits against the host's values, loads after a note (%d checks)\n", page && panel && notes ? "PASS" : "FAIL", desc->name, checks);
     entry->deinit();
-    if (!retried || !flushed) return false;
+    if (!retried || !flushed || !page || !panel || !notes) return false;
 
 #ifdef _WIN32
     FreeLibrary (lib);

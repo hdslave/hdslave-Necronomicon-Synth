@@ -428,7 +428,8 @@ public:
         clockedLoud = false;
         for (int s = 0; s < 2; ++s)
             step[s] = 0, fresh[s] = true;
-        held = 0;
+        held = loadedOver = 0;
+        outlived = false;
         transpose = 0.0f;
         gated = false;
         retarget();
@@ -449,7 +450,11 @@ public:
         if (id == ParamId::clockDiv)
             regridWanted = true;
         if (id == ParamId::egMode)
+        {
+            if (egMode() == 2)
+                dropOutlived(); // the drone is no longer that note
             applyGate(); // Hold: both EGs to the top and there they stay; out of Hold, they decay
+        }
     }
 
     // Reset: both sequencers to step 1 and the rhythm generators to their start, from the next clock. Next: both
@@ -471,7 +476,11 @@ public:
             snapPitch();
         }
         else if (egMode() != 2)
+        {
+            if (outlived)
+                snapPitch();
             vcfEg.trigger(), vcaEg.trigger();
+        }
     }
 
     // A MIDI note: both VCOs move by its distance from middle C (the panel's 1 V/octave input, normalled to both) and
@@ -480,8 +489,9 @@ public:
     {
         noteOff (key);
         if (held == maxHeld)
-            std::memmove (keys, keys + 1, sizeof (int) * (maxHeld - 1)), --held;
+            std::memmove (keys, keys + 1, sizeof (int) * (maxHeld - 1)), --held, loadedOver = std::max (loadedOver - 1, 0);
         keys[held++] = key;
+        outlived = false;
         transpose = (float) (key - middleC);
         snapPitch();
         vcfEg.trigger(), vcaEg.trigger();
@@ -489,13 +499,13 @@ public:
     }
     void noteOff (int key)
     {
-        int kept = 0;
+        int kept = 0, before = 0;
         for (int i = 0; i < held; ++i)
             if (keys[i] != key)
-                keys[kept++] = keys[i];
+                keys[kept++] = keys[i], before += i < loadedOver;
         if (kept == held)
             return;
-        held = kept;
+        letGo (kept, before);
         if (held > 0 && transpose != (float) (keys[held - 1] - middleC))
         {
             transpose = (float) (keys[held - 1] - middleC);
@@ -505,8 +515,18 @@ public:
     }
     void allNotesOff()
     {
-        held = 0;
+        letGo (0, 0);
         applyGate();
+    }
+
+    // A state or preset was loaded: it starts from the patch as saved, so the transposition a released note left goes (a
+    // note still held keeps its pitch until it is let go and has rung out: letGo). Over a sound still ringing the pitch
+    // eases there, as every loaded value does.
+    void loaded()
+    {
+        loadedOver = held;
+        outlived = held == 0;
+        dropOutlived();
     }
 
     // A single snapshot for the screen. Both sequencers may advance on the same clock.
@@ -679,6 +699,26 @@ private:
         regridWanted = false;
     }
 
+    // Keys let go: `kept` are left, the first `before` of them held since before the last load (loadedOver). When the
+    // last goes and the pitch was such a key's, its transposition goes too (`outlived`): at once if the VCA is closed or
+    // EG: Hold drones on, else with what sounds next (snapPitch), so the note rings out at its own pitch.
+    void letGo (int kept, int before)
+    {
+        if (kept == 0 && held > 0 && held <= loadedOver)
+            outlived = true;
+        held = kept;
+        loadedOver = before;
+        if (vcaEg.resting() || egMode() == 2)
+            dropOutlived();
+    }
+    // The pitch eases there, as to a value loaded, unless something lands on it (snapPitch).
+    void dropOutlived()
+    {
+        if (outlived && transpose != 0.0f)
+            transpose = 0.0f, dirty = true;
+        outlived = false;
+    }
+
     void applyGate()
     {
         const bool g = egMode() == 2 || held > 0;
@@ -691,6 +731,7 @@ private:
     // The step's pitch and divisors from now: a step lands on its note (no glide into it).
     void snapPitch()
     {
+        dropOutlived();
         retarget();
         smooth[pitch1] = target[pitch1];
         smooth[pitch2] = target[pitch2];
@@ -847,6 +888,8 @@ private:
     int step[2] {};
     int keys[maxHeld] {};
     int held = 0;
+    int loadedOver = 0;    // how many of them (the first) were held when a state or preset was last loaded
+    bool outlived = false; // the last of those is let go: what comes after it plays at the loaded pitch
     int64_t lastClock = -1, origin = 0, rhythmPosition = 0;
     double countedGrid = 0.25;          // the grid lastClock and origin count on
     uint64_t now = 0;                   // frames rendered since prepare()

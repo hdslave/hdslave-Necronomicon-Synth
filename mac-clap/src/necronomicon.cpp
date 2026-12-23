@@ -36,6 +36,7 @@ struct Plugin
     // a state is loaded. The engine notices those at the next block.
     std::atomic<float> values[paramCount];
     std::atomic<bool> mainChanged { false }; // the main thread wrote values (a state, a preset, a flush): look at them
+    std::atomic<bool> loaded { false };      // ...and among them a whole state or preset (set before mainChanged)
     std::atomic<bool> textChanged { false }; // Seq Oct moved: the steps' text reads otherwise; tell the host
     float applied[paramCount] {};
     Engine engine;
@@ -104,14 +105,31 @@ void askToReport (Plugin& p)
         p.hostParams->request_flush (p.host);
 }
 
+// The parameters the host sets itself in this block or flush, in `outgoing`'s bits. A button is not one of them: each
+// of its presses has a release of its own to tell.
+uint64_t hostRows (const clap_input_events* in)
+{
+    uint64_t rows = 0;
+    const uint32_t count = in != nullptr ? in->size (in) : 0;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE) continue;
+        const int index = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (index >= 0) rows |= uint64_t (1) << index;
+    }
+    return rows & ~buttonBits;
+}
+
 // The values the page set, and the buttons' releases the host refused, told to the host: each parameter's latest
-// value (a button's is always 0, released), recordable. One the host refuses waits for the next block or flush. With
-// no queue at all (a flush may have none) they wait without asking: a host that answered with another such flush would
-// loop.
-void tellHost (Plugin& p, const clap_output_events* out)
+// value (a button's is always 0, released), recordable. One the host sets itself in this same call (`in`, whose events
+// come after this) is not told: the engine ends on the host's, and the page's older one would leave the host showing
+// it. One the host refuses waits for the next block or flush. With no queue at all (a flush may have none) they wait
+// without asking: a host that answered with another such flush would loop.
+void tellHost (Plugin& p, const clap_input_events* in, const clap_output_events* out)
 {
     if (!out || !p.outgoing.load (std::memory_order_relaxed)) return;
-    uint64_t bits = p.outgoing.exchange (0, std::memory_order_acquire);
+    uint64_t bits = p.outgoing.exchange (0, std::memory_order_acquire) & ~hostRows (in);
     bool refused = false;
     while (bits)
     {
@@ -293,7 +311,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
-    tellHost (p, out);
+    tellHost (p, in, out);
     const uint32_t count = in ? in->size (in) : 0;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -378,6 +396,7 @@ void setAll (Plugin& p, const float* values)
     p.outgoing.fetch_and (buttonBits, std::memory_order_acq_rel); // the page's edits give way; a release still waits
     for (uint32_t i = 0; i < paramCount; ++i)
         p.values[i].store (values[i], std::memory_order_relaxed);
+    p.loaded.store (true, std::memory_order_relaxed);
     p.mainChanged.store (true, std::memory_order_release);
     if (! p.active) // not processing: the engine takes them now; otherwise at the next block
         for (uint32_t i = 0; i < paramCount; ++i)
@@ -563,15 +582,20 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
 
     // Values the main thread changed (a state loaded while playing): looked through only when it wrote some.
+    // A whole state or preset (`loaded`) also drops what a released note left (Engine::loaded).
     if (p.mainChanged.exchange (false, std::memory_order_acquire))
+    {
         for (uint32_t i = 0; i < paramCount; ++i)
         {
             const float v = p.values[i].load (std::memory_order_relaxed);
             if (v != p.applied[i] && paramTable[i].kind != Kind::button)
                 p.applied[i] = v, p.engine.set (paramTable[i].id, v);
         }
+        if (p.loaded.exchange (false, std::memory_order_relaxed))
+            p.engine.loaded();
+    }
 
-    tellHost (p, process->out_events);
+    tellHost (p, process->in_events, process->out_events);
 
     // Events at the block's first frame come first, the transport after them: a setting the host sends with Play is
     // in place for what Play does (the sequencers lined up by the song's place, the first clock).
