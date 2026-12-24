@@ -303,7 +303,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.1.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.1-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -317,8 +317,8 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
 - `make sp16-sanitize` builds and runs `tests/unit.cpp`, `tests/host.cpp` and `tests/sp16.cpp` with `NECRONOMICON_SP16` under AddressSanitizer and UBSan.
 - `make sp16-preview` builds a Linux arm64 copy for the DriftOS desktop preview,
   `build/preview/data/driftos/Plugins/Necronomicon.clap`.
-- The ZIP holds `Plugins/Necronomicon.clap`, and in `PluginDocs/hdslave Necronomicon-docs/` the control guide, the
-  plug-in licence, the third-party notes and every licence text.
+- The contents of the ZIP are dragged into the stick's `Plugins` folder: `Necronomicon.clap`, and in
+  `Necronomicon/docs/` the control guide, the plug-in licence, the third-party notes and every licence text.
 
 `tests/sp16.cpp` loads the built plug-in through CLAP and checks:
 - the encoder pages: twelve, six parameters each, all existing, none twice on a page, every parameter on one, the last

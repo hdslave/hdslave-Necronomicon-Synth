@@ -11,8 +11,10 @@ It has not yet been run on the unit.
 
 ## Start playing
 
-1. Extract the ZIP at the root of your USB stick. Keep `Plugins/Necronomicon.clap` in place. This guide and the
-   licences are in `PluginDocs/hdslave Necronomicon-docs/`. The six presets are built in.
+1. Unzip the download on your computer. On the USB stick you start DriftOS from, open the `Plugins` folder (make it at
+   the root of the stick if there is none) and drag `Necronomicon.clap` and the `Necronomicon` folder into it. If the
+   computer asks, replace the older copies of these two. This guide and the licences are in `Necronomicon/docs/`. The
+   six presets are built in.
 2. In DriftOS, open **TRACK MENU** on an unused track. Set **TRACK TYPE** to **PLUGIN**, choose
    **SELECT PLUGIN → hdslave Necronomicon**, then tap **OPEN UI**. Use the host's preset controls to change presets.
 3. Press **PLAY**. The rhythm generators count the host's tempo, so the pattern follows the song and stops with it.
