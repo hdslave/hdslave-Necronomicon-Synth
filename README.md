@@ -1,5 +1,7 @@
 # hdslave Necronomicon
 
+**Download** · [MPC Sample 0.3.3](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/v0.3.3/hdslave-Necronomicon-MPC-Sample-v0.3.3.zip)
+
 > **Work in progress.**
 
 **A polyrhythmic subharmonic synthesizer (Subharmonicon panel & flow) as a CLAP plug-in for the Akai MPC Sample.**
