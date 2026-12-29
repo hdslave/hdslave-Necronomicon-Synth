@@ -1,6 +1,8 @@
 # hdslave Necronomicon
 
-**Download** · [MPC Sample 0.3.3](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/v0.3.3/hdslave-Necronomicon-MPC-Sample-v0.3.3.zip) · [SP-16 0.3.3-sp16.8](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/sp16-v0.3.3-sp16.8/Necronomicon-0.3.3-sp16.8-SP-16.zip)
+**Downloads** · [MPC Sample 0.3.3](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/v0.3.3/hdslave-Necronomicon-MPC-Sample-v0.3.3.zip) · [SP-16 0.3.3-sp16.8](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/sp16-v0.3.3-sp16.8/Necronomicon-0.3.3-sp16.8-SP-16.zip)
+
+**Desktop 0.1.8** · Mac [CLAP](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/desktop-v0.1.8/Necronomicon-0.1.8-macOS-universal-CLAP.zip) · Windows [CLAP](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/desktop-v0.1.8/Necronomicon-0.1.8-Windows-x64-CLAP.zip)
 
 > **Work in progress.**
 

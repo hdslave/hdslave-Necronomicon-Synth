@@ -1,5 +1,7 @@
 # hdslave Necronomicon — macOS (and Windows) Desktop CLAP Plug-in
 
+**Desktop 0.1.8** · Mac [CLAP](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/desktop-v0.1.8/Necronomicon-0.1.8-macOS-universal-CLAP.zip) · Windows [CLAP](https://github.com/hdslave/hdslave-Necronomicon-Synth/releases/download/desktop-v0.1.8/Necronomicon-0.1.8-Windows-x64-CLAP.zip)
+
 Separate desktop CLAP build of **hdslave Necronomicon** for **FL Studio** (2024+) and any other CLAP host on macOS (Apple Silicon / Intel) and Windows (x64).
 
 ![Necronomicon oscillators, dividers and rhythm wheels during playback](assets/desktop-preview.webp)
