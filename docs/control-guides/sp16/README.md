@@ -6,7 +6,7 @@ generators, counting the host's clock, move the sequencers.
 
 ![A ripple on R1 and a bright upper jewel show the pulse to Seq 1](rhythm.png)
 
-Version 0.3.3-sp16.6 adds swing and small timing changes to all twelve After Hours presets.
+Version 0.3.3-sp16.7 brings nine new After Hours sounds alongside 5 Underpass, 3x4 Kiln and 3x5 Vault.
 The six original factory patches and existing projects keep their sound.
 This revision still needs a hands-on check on the SP-16.
 
@@ -59,36 +59,48 @@ between hits. Both knobs affect **both rows** on either SEQ page.
 Saved projects keep their timing. To hear the new settings, save any edits first and load
 the sound from **FACTORY** again. Projects from before 0.3.3-sp16.5 also start at zero Accent Depth.
 
-### Sounds
+### Find a part for your track
 
-| Soft tones | What to listen for |
+Start with one of these over a straight kick. For more space between the notes, open **AMP**
+and turn down **VCA Decay**. To hear what the two rows contribute, turn down one oscillator
+and both of its subs on **MIX**.
+
+| Bass and chords | What to listen for |
 |---|---|
-| Felt Keys | A muted minor chord with space between attacks |
-| Low Lantern | A rounded sub bass that lifts on the third beat |
-| Dusk Chords | A low fifth with a faster upper voice |
-| Still Air | A slowly opening pulse over a soft bed of saws |
+| Undertow | A low offbeat bass leaves the kick clear. The inverted filter envelope opens back up as the note fades. |
+| Dub Chapel | The /3 and /4 subs on each oscillator form a pair of fourths. Together they play Gm7, E♭maj7, Cm7 and F6/9. |
+| Bell Foundry | A slow bass under a rising G, B♭, D, G chime. Seq 2 changes the first sub’s divisor while its oscillator stays on D. |
+| Cross Current | All four wheels turn. Seq 1 takes /3 and /8. Seq 2 takes /2 and /4. XOR drops a row’s hits wherever its wheels coincide. |
 
-**Five-step techno** uses a gap and four hits. Both wheels feed both rows with XOR.
-The /1 and /5 pulses cancel on the first tick, then the four notes play in order.
-The gap comes back every five sixteenths. The four on-screen pitches remain editable.
-Change the two rhythm divisions or the routing to break out of that cycle.
+Try **Bell Foundry → SEQ → ROUTE**. Turn **Seq 2 > Sub 1** off to hold the chime on
+one pitch. Turn it back on and the steps choose /6, /5, /4 and /3. The main oscillator
+stays fixed while its sub plays the tune.
 
 | Five-step techno | What to listen for |
 |---|---|
-| 5 Underpass | A low roll with a lift just before the gap |
-| 5 Cold Dub | Short minor stabs that open and fall back |
-| 5 Piston | A dry hollow pulse with a higher third hit |
-| 5 Night Shift | A softer attack with a moving fifth above the bass |
+| 5 Underpass | A low roll with a lift just before the gap. |
+| 5 Switchback | The bass holds G. A divided upper voice jumps to D and comes back through B♭. |
+| 5 Low Toms | A hollow drum accent on the second hit and an octave drop on the third. |
+| 5 Eclipse | The top line takes two passes to come back. Listen across the gap. |
 
-**Polyrhythmic techno** uses separate clocks. Each number counts sixteenths between
-steps of one row. A shared hit opens the envelopes once.
+On **5 Underpass**, **5 Switchback** and **5 Low Toms**, /1 and /5 feed both rows
+through XOR. Their shared tick cancels, then the next four ticks play in order.
+**5 Eclipse** keeps that bass pattern and gives Seq 2 its own /2 and /10 wheels.
+The two rows still leave every fifth tick clear.
 
 | Polyrhythm | What to listen for |
 |---|---|
-| 3x4 Kiln | A three-tick bass against a pulse on the beat |
-| 3x5 Vault | A low pedal and a changing upper pulse that meet every 15 ticks |
-| 4x7 Tunnel | A steady bass under stabs that move across the bar |
-| 5x8 Silo | Long tails and a five-tick bass under a half-bar chord |
+| 3x4 Kiln | A three-tick bass against a pulse on the beat. |
+| 3x5 Vault | A low pedal and a changing upper pulse meet every 15 ticks. |
+| 7x2 Relay | A seven-tick bass under quick pulses in just intonation. Sub 1 sweeps the width of the second oscillator’s pulse. |
+| 4x9 Wake | A slow swell above a low pulse. Every ninth tick, Seq 2 moves two subharmonics together. |
+
+The two numbers count sixteenths between steps on the first and second rows. A shared
+hit opens the envelopes once. On **4x9 Wake**, turn off one of the two **Seq 2 > Sub**
+assignments to hold that voice while the other keeps moving.
+
+Saved sounds still recall their parameters. The previous nine factory sounds remain
+loadable by their original keys for hosts that saved a reference to them.
 
 ## Play with pads or keys
 

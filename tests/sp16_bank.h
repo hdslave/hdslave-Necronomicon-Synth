@@ -6,19 +6,22 @@ struct BankPatch
     const char* name;
     const char* key;
     int first, second;
+    unsigned row1, row2; // Bits 0..3 select the wheels feeding each sequencer.
+    bool exclusive;
+    int third = 5, fourth = 7;
 };
 
 inline constexpr BankPatch sp16Bank[] = {
-    { "Felt Keys", "felt-keys", 8, 8 },
-    { "Low Lantern", "low-lantern", 4, 4 },
-    { "Dusk Chords", "dusk-chords", 16, 8 },
-    { "Still Air", "still-air", 16, 12 },
-    { "5 Underpass", "5-underpass", 1, 5 },
-    { "5 Cold Dub", "5-cold-dub", 1, 5 },
-    { "5 Piston", "5-piston", 1, 5 },
-    { "5 Night Shift", "5-night-shift", 1, 5 },
-    { "3x4 Kiln", "3x4-kiln", 3, 4 },
-    { "3x5 Vault", "3x5-vault", 3, 5 },
-    { "4x7 Tunnel", "4x7-tunnel", 4, 7 },
-    { "5x8 Silo", "5x8-silo", 5, 8 },
+    { "Undertow", "undertow", 2, 4, 3, 3, true },
+    { "Dub Chapel", "dub-chapel", 6, 8, 3, 3, false },
+    { "Bell Foundry", "bell-foundry", 8, 3, 1, 2, false },
+    { "Cross Current", "cross-current", 3, 2, 5, 10, true, 8, 4 },
+    { "5 Underpass", "5-underpass", 1, 5, 3, 3, true },
+    { "5 Switchback", "5-switchback", 1, 5, 3, 3, true },
+    { "5 Low Toms", "5-low-toms", 1, 5, 3, 3, true },
+    { "5 Eclipse", "5-eclipse", 1, 5, 3, 12, true, 2, 10 },
+    { "3x4 Kiln", "3x4-kiln", 3, 4, 1, 2, false },
+    { "3x5 Vault", "3x5-vault", 3, 5, 1, 2, false },
+    { "7x2 Relay", "7x2-relay", 7, 2, 1, 2, false },
+    { "4x9 Wake", "4x9-wake", 4, 9, 1, 2, false },
 };

@@ -293,17 +293,20 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.6` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+Version `0.3.3-sp16.7` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
 interfaces from `7e9603d`. It keeps the CLAP id, existing parameter ids, preset keys and state format.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
 
-**After Hours.** The SP-16 edition adds four softer patches, four five-step techno patterns and four
-polyrhythms. Try 5 Underpass over a straight kick at 135 BPM. XOR cancels the shared tick of the /1
-and /5 generators on both rows. The next four ticks play the four steps, then the gap returns.
-For a slower pattern, 4x7 Tunnel puts the bass on the beat and the stab on every seventh sixteenth.
+**After Hours.** The SP-16 edition includes twelve patterns alongside the six original patches.
+Version 0.3.3-sp16.7 keeps 5 Underpass, 3x4 Kiln and 3x5 Vault and replaces the other nine.
+Try Undertow between the kicks at 135 BPM, Dub Chapel for four-note chords made from pairs of
+subharmonics, or Cross Current for four wheels in two XOR pairs. Bell Foundry and 5 Switchback
+sequence a divider over a fixed oscillator. On 4x9 Wake the second row moves two dividers at once.
+5 Eclipse plays four bass hits in five ticks while the upper part spans ten ticks.
+The previous nine keys still load the earlier sounds without adding extra menu entries.
 
 **Accents on SP-16.** Since 0.3.3-sp16.5 the twelve After Hours presets use **AMP** K5 (Accent Shape)
-and K6 (Accent Depth). Try Roll on 5 Underpass, Push on 5 Cold Dub or Echo on 5 Piston. Quieter
+and K6 (Accent Depth). Try Roll on 5 Underpass, Push on 5 Low Toms or Echo on 5 Switchback. Quieter
 steps rise more slowly and sweep the filter less. The accent follows the two rows and a repeating
 64-tick phrase. Zero depth turns accents off, as on the six original presets and projects
 saved before 0.3.3-sp16.5. Cutoff and Resonance remain on FILTER.
@@ -365,7 +368,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.6-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.7-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -374,8 +377,8 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
 - `make sp16-test` checks its glibc symbol versions (`sp16-check-glibc`), then runs under `qemu-arm -cpu cortex-a9`
   with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
-  `tests/fingerprint-sp16.txt`. The SP-16 suite has 62 sound references. Only the twelve After Hours renders
-  change with this revision. The other 50 references still match 0.3.3-sp16.3. The host also checks
+  `tests/fingerprint-sp16.txt`. The SP-16 suite has 62 sound references. Nine factory renders change
+  with this revision. The other 53 references still match 0.3.3-sp16.6. The host also checks
   the relative level of repeated notes, zero depth, manual triggers, block size and older states. The MPC fingerprints are unchanged.
 - At 44.1 kHz with the filter open, `tests/unit.cpp` checks a held 3,172 Hz square, pulse and saw.
   The seventh harmonic lands just above Nyquist. Energy outside the harmonics must stay at least
@@ -430,7 +433,7 @@ hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
-These measurements cover audio processing in 0.3.3-sp16.6. They exclude drawing the interface.
+These measurements cover audio processing in 0.3.3-sp16.7. They exclude drawing the interface.
 
 Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
 `tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`
@@ -438,12 +441,12 @@ built as the SP-16 edition, 4 seconds, 2,756 calls). The last three rows use the
 
 | Case | Average | Most in one call |
 |---|---|---|
-| Everything busy (`worst`) | 45,145 | 59,368 |
-| The default pattern with a shorter decay (`typical`) | 22,171 | 57,168 |
-| Stopped | 669 | 5,430 |
-| 5 Underpass, straight, Accent Depth at zero | 46,952 | 53,049 |
-| 5 Underpass, straight, Accent Depth at 94% | 46,881 | 54,054 |
-| 5 Underpass, 54% Swing, 1.9 ms Humanize, Accent Depth at 94% | 46,790 | 54,476 |
+| Everything busy (`worst`) | 45,144 | 59,356 |
+| The default pattern with a shorter decay (`typical`) | 22,170 | 57,165 |
+| Stopped | 668 | 5,429 |
+| 5 Underpass, straight, Accent Depth at zero | 46,951 | 53,048 |
+| 5 Underpass, straight, Accent Depth at 94% | 46,880 | 54,053 |
+| 5 Underpass, 54% Swing, 1.9 ms Humanize, Accent Depth at 94% | 46,790 | 54,477 |
 
 These are emulated instruction counts. Actual time on the SP-16 also depends on processor throughput
 and cache misses. The benchmark links the code into a program and excludes the cost of drawing the page.

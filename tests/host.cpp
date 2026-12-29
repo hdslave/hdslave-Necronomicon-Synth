@@ -2331,6 +2331,12 @@ void testSp16Accents()
 // At 135 BPM each sixteenth lasts exactly 4,900 frames.
 void testSp16Bank (const std::string& folder)
 {
+    // Previously saved factory keys still work, but discovery lists only the current bank.
+    Instance previous (44100, 64);
+    for (const char* key : { "felt-keys", "low-lantern", "dusk-chords", "still-air", "5-cold-dub",
+                             "5-piston", "5-night-shift", "4x7-tunnel", "5x8-silo" })
+        CHECK (previous.loadPreset (key));
+
     constexpr int tick = 4900;
     for (const auto& patch : sp16Bank)
     {
@@ -2341,10 +2347,15 @@ void testSp16Bank (const std::string& folder)
         CHECK (a.value ("Humanize") > 0.0 && a.value ("Humanize") < 4.0);
         const bool five = patch.first == 1 && patch.second == 5;
         CHECK (a.value ("Clock Div") == a.valueOf ("Clock Div", "1/16"));
-        CHECK (a.value ("Rhythm 1") == patch.first && a.value ("Rhythm 2") == patch.second);
-        CHECK (a.value ("Rhythm 1 > Seq 1") == 1 && a.value ("Rhythm 2 > Seq 2") == 1);
-        CHECK (a.value ("Rhythm 1 > Seq 2") == five && a.value ("Rhythm 2 > Seq 1") == five);
-        CHECK (a.value ("Rhythm Logic") == a.valueOf ("Rhythm Logic", five ? "XOR" : "OR"));
+        const int divisions[] { patch.first, patch.second, patch.third, patch.fourth };
+        for (unsigned wheel = 0; wheel < 4; ++wheel)
+        {
+            const std::string name = "Rhythm " + std::to_string (wheel + 1);
+            CHECK (a.value (name) == divisions[wheel]);
+            CHECK (a.value (name + " > Seq 1") == ((patch.row1 >> wheel) & 1u));
+            CHECK (a.value (name + " > Seq 2") == ((patch.row2 >> wheel) & 1u));
+        }
+        CHECK (a.value ("Rhythm Logic") == a.valueOf ("Rhythm Logic", patch.exclusive ? "XOR" : "OR"));
         std::vector<float> l, r;
         a.render (80 * tick, 64, l, r, [] (uint64_t at) { return playingFrom (0.0, 135.0, 44100.0, at); });
         CHECK (l == r && rms (l, 0, l.size()) > 0.02);
