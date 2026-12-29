@@ -285,6 +285,8 @@ void testPages()
             CHECK (! std::strstr (page.page_name, banned) && ! std::strstr (page.section_name, banned));
     }
     CHECK (! h.pages->get (h.p, count, &page) && all.size() == paramCount);
+    REQUIRE (h.pages->get (h.p, 11, &page));
+    CHECK (page.param_ids[4] == I::accentShape && page.param_ids[5] == I::accentDepth);
 
     h.screen->on_open (h.p, 780, 285);
     CHECK (timers == 1 && suggested == L::pageId (0));

@@ -29,6 +29,9 @@ enum : uint32_t
     rhythm1Seq1, rhythm2Seq1, rhythm3Seq1, rhythm4Seq1,
     rhythm1Seq2, rhythm2Seq2, rhythm3Seq2, rhythm4Seq2,
     rhythmLogic, clockDiv, run, reset, next, trigger, fineTune,
+#ifdef NECRONOMICON_SP16
+    accentShape, accentDepth,
+#endif
     count
 };
 }
@@ -112,6 +115,9 @@ inline const char* const seqOctChoices[] = { "+/-1", "+/-2", "+/-5" };
 constexpr float seqOctaves[] = { 1.0f, 2.0f, 5.0f };
 inline const char* const logicChoices[] = { "OR", "XOR" };
 inline const char* const runChoices[] = { "Stop", "Run" };
+#ifdef NECRONOMICON_SP16
+inline const char* const accentChoices[] = { "Roll", "Push", "Lift", "Echo" };
+#endif
 // The clock replaces the panel's Tempo: the rhythm generators divide a clock of this much of a beat at the host's
 // tempo (1/16 is the panel's own clock under MIDI clock: four a quarter note).
 inline const char* const clockDivChoices[] = { "1/2", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64" };
@@ -186,6 +192,10 @@ inline constexpr Param paramTable[] = {
     BUTTON (next, "Next", "Transport"),
     BUTTON (trigger, "Trigger", "Transport"),
     CONT (fineTune, "Fine Tune", "VCO", -1.0f, 1.0f, 0.0f, cents),
+#ifdef NECRONOMICON_SP16
+    CHOICE (accentShape, "Accent Shape", "VCA", accentChoices, 0.0f),
+    CONT (accentDepth, "Accent Depth", "VCA", 0.0f, 1.0f, 0.0f, percent),
+#endif
 };
 #undef CONT
 #undef INT

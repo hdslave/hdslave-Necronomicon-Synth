@@ -2,6 +2,7 @@
 // plays it, and prints the time a block takes here. tools/bench.sh runs it under callgrind for instruction counts
 // (exact and repeatable, unlike timings on a computer that is not the MPC).
 //   bench [worst|typical|stopped] [SECONDS]
+// SP-16 also accepts even and accented, the same 5 Underpass patch with depth at zero and as saved.
 // Built as the SP-16 edition (`make build/sp16/bench`) it plays at 44.1 kHz in 64-frame blocks, each process call
 // between bench_begin and bench_end, where tools/bench-sp16.sh counts its guest instructions under qemu-arm.
 #include "../src/necronomicon.cpp"
@@ -49,6 +50,15 @@ int main (int argc, char** argv)
                    { rhythm3Seq1, 1 }, { rhythm4Seq2, 1 }, { resonance, 0.8 }, { egMode, 2 }, { vco1Freq, 0.9 } };
     else if (mode == "typical")
         values = { { vcaDecay, 0.35 }, { resonance, 0.3 } };
+
+#ifdef NECRONOMICON_SP16
+    if (mode == "even" || mode == "accented")
+    {
+        if (! necronomicon::presetFromLocation (plugin, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "5-underpass"))
+            return 1;
+        if (mode == "even") values.emplace_back (accentDepth, 0.0);
+    }
+#endif
 
     struct Events
     {

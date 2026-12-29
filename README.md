@@ -292,14 +292,21 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.4` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
-interfaces from `7e9603d`. It keeps the CLAP id, parameters, factory presets and saved state of 0.3.3.
+Version `0.3.3-sp16.5` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+interfaces from `7e9603d`. It keeps the CLAP id, existing parameter ids, preset keys and state format.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
 
 **After Hours.** The SP-16 edition adds four softer patches, four five-step techno patterns and four
 polyrhythms. Try 5 Underpass over a straight kick at 135 BPM. XOR cancels the shared tick of the /1
 and /5 generators on both rows. The next four ticks play the four steps, then the gap returns.
 For a slower pattern, 4x7 Tunnel puts the bass on the beat and the stab on every seventh sixteenth.
+
+**Accents on SP-16.** In 0.3.3-sp16.5 the twelve After Hours presets use **AMP** K5 (Accent Shape)
+and K6 (Accent Depth). Try Roll on 5 Underpass, Push on 5 Cold Dub or Echo on 5 Piston. Quieter
+steps rise more slowly and sweep the filter less. The accent follows the two rows and a repeating
+64-tick phrase. The wheels, pitches and clock stay in place. At zero depth the sequencer plays
+evenly. This is the default for the six original presets and for existing saved projects.
+Cutoff and Resonance remain on FILTER.
 
 **Sound on SP-16.** Version `0.3.3-sp16.3` reduces aliasing on bright notes and heavily driven patches.
 It smooths each oscillator edge over four inner samples and follows the moving pulse width across a
@@ -349,7 +356,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.4-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.5-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -358,8 +365,9 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
 - `make sp16-test` checks its glibc symbol versions (`sp16-check-glibc`), then runs under `qemu-arm -cpu cortex-a9`
   with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
-  `tests/fingerprint-sp16.txt`. The SP-16 suite has 62 sound references. The bank adds twelve preset renders
-  and preserves all 50 references from 0.3.3-sp16.3. The MPC fingerprints are unchanged.
+  `tests/fingerprint-sp16.txt`. The SP-16 suite has 62 sound references. Only the twelve After Hours renders
+  change with this revision. The other 50 references still match 0.3.3-sp16.3. The host also checks
+  the relative level of repeated notes, zero depth, manual triggers, block size and older states. The MPC fingerprints are unchanged.
 - At 44.1 kHz with the filter open, `tests/unit.cpp` checks a held 3,172 Hz square, pulse and saw.
   The seventh harmonic lands just above Nyquist. Energy outside the harmonics must stay at least
   55 dB below the total at normal level and 45 dB below at full oscillator level and volume.
@@ -413,17 +421,19 @@ hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
-These measurements cover audio processing in 0.3.3-sp16.3. They exclude drawing the interface.
+These measurements cover audio processing in 0.3.3-sp16.5. They exclude drawing the interface.
 
 Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
 `tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`
-built as the SP-16 edition; 4 seconds, 2,756 calls; the same patches as the MPC table above):
+built as the SP-16 edition; 4 seconds, 2,756 calls; the three MPC cases plus 5 Underpass at two accent depths):
 
 | Case | Average | Most in one call |
 |---|---|---|
-| Everything busy (`worst`) | 45,123 | 59,135 |
-| The default pattern with a shorter decay (`typical`) | 22,149 | 56,981 |
-| Stopped | 669 | 5,430 |
+| Everything busy (`worst`) | 45,120 | 59,223 |
+| The default pattern with a shorter decay (`typical`) | 22,146 | 57,023 |
+| Stopped | 664 | 5,425 |
+| 5 Underpass, Accent Depth at zero | 46,926 | 52,986 |
+| 5 Underpass, Accent Depth at 94% | 46,855 | 53,989 |
 
 These are counts in an emulator, not times on a unit: how many the Cortex-A9 retires a cycle, cache misses and the
 page's own drawing are not in them, and the bench links the code into a program rather than loading the `.clap`.

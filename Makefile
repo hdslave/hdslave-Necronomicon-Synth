@@ -74,7 +74,7 @@ sanitize: $(ART) $(SOURCES) $(HEADERS) tests/host.cpp tests/unit.cpp tests/wav.h
 
 # The SP-16 edition: the same sources with NECRONOMICON_SP16, built for the unit's Cortex-A9 (softfp, NEON) with
 # sp16plugins 0.2's toolchain. Test programs carry libstdc++ and libgcc and run under qemu-arm on the unit's libraries.
-SP16_VERSION := 0.3.3-sp16.4
+SP16_VERSION := 0.3.3-sp16.5
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_FLAGS := -DNECRONOMICON_SP16 -DNECRONOMICON_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
@@ -110,7 +110,7 @@ $(OUT)/sp16-host: tests/host.cpp tests/wav.h tests/sp16_bank.h src/melodee_scree
 
 $(OUT)/sp16-panel: tests/sp16.cpp tests/png.h $(SP16_HEADERS) Makefile
 	@mkdir -p $(OUT)
-	$(SP16_CXX) $(SP16_TEST_FLAGS) -Ithird_party/sp16plugins -Isrc -I$(OUT)/ui tests/sp16.cpp $(SP16_STATIC) -ldl -o $@
+	$(SP16_CXX) $(SP16_TEST_FLAGS) -DNECRONOMICON_SP16 -Ithird_party/sp16plugins -Isrc -I$(OUT)/ui tests/sp16.cpp $(SP16_STATIC) -ldl -o $@
 
 $(OUT)/sp16-fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h tests/sp16_bank.h Makefile
 	@mkdir -p $(OUT)
@@ -129,7 +129,7 @@ sp16-sanitize: $(SOURCES) $(SP16_HEADERS) tests/host.cpp tests/unit.cpp tests/sp
 	$(CXX) -std=c++17 $(SAN) $(WARN) -fPIC -shared -Ithird_party/clap/include -Isrc -I$(OUT)/ui $(SP16_FLAGS) $(SOURCES) -o $(OUT)/sp16-san/Necronomicon-sp16.clap
 	$(CXX) -std=c++17 $(SAN) $(WARN) -Isrc $(SP16_FLAGS) tests/unit.cpp -o $(OUT)/sp16-san/unit
 	$(CXX) -std=c++17 $(SAN) $(WARN) -Ithird_party/clap/include tests/host.cpp -ldl -o $(OUT)/sp16-san/host
-	$(CXX) -std=c++17 $(SAN) $(WARN) -Ithird_party/clap/include -Ithird_party/sp16plugins -Isrc -I$(OUT)/ui tests/sp16.cpp -ldl -o $(OUT)/sp16-san/panel
+	$(CXX) -std=c++17 $(SAN) $(WARN) -Ithird_party/clap/include -DNECRONOMICON_SP16 -Ithird_party/sp16plugins -Isrc -I$(OUT)/ui tests/sp16.cpp -ldl -o $(OUT)/sp16-san/panel
 	$(OUT)/sp16-san/unit
 	$(OUT)/sp16-san/host $(OUT)/sp16-san/Necronomicon-sp16.clap $(OUT)/sp16-san
 	$(OUT)/sp16-san/panel $(OUT)/sp16-san/Necronomicon-sp16.clap $(OUT)/sp16-san

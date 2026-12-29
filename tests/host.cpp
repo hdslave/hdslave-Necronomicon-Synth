@@ -395,7 +395,7 @@ void testParameters()
 {
     Instance a;
     const uint32_t count = a.params->count (a.plugin);
-    CHECK (count == 58);
+    CHECK (count == (sp16Edition ? 60u : 58u));
     std::map<clap_id, int> seen;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -471,6 +471,19 @@ void testState()
     a.render (48000, 128, l1, r1, t);
     b.render (48000, 128, l2, r2, t);
     CHECK (l1 == l2 && r1 == r2);
+    if (sp16Edition)
+    {
+        // States through sp16.4 ended at Fine Tune. A load over an accented
+        // pattern must restore even hits, including when the host is active.
+        CHECK (a.id ("Accent Shape") == 58 && a.id ("Accent Depth") == 59);
+        saved.resize (12 + 58 * 8);
+        saved[8] = 58;
+        reader.at = 0;
+        b.setup ({ { "Accent Shape", 3 }, { "Accent Depth", 0.9 } });
+        CHECK (b.state->load (b.plugin, &is));
+        CHECK (b.value ("Accent Depth") == 0 && b.value ("Accent Shape") == 0);
+        CHECK (b.value ("Fine Tune") == a.value ("Fine Tune"));
+    }
     // A truncated or foreign state is refused.
     std::vector<uint8_t> junk { 'J', 'U', 'N', 'K' };
     Reader bad { &junk, 0 };
@@ -2237,6 +2250,42 @@ void testScreenColorClock()
     draw ({ true, 150, 0, false }, 153600); CHECK (pixels == start);
 }
 
+// A repeated single pitch isolates dynamics from the notes and wheel routing.
+void testSp16Accents()
+{
+    constexpr int tick = 4900;
+    auto play = [] (int block, int shape, double depth, bool manual) {
+        Instance a (44100, block);
+        CHECK (a.loadPreset ("5-underpass"));
+        a.setup ({ { "Seq 1 Step 4", a.value ("Seq 1 Step 1") }, { "Seq 2 Step 4", a.value ("Seq 2 Step 1") },
+                   { "Accent Shape", double (shape) }, { "Accent Depth", depth } });
+        std::vector<float> l, r;
+        a.render (20 * tick, block, l, r,
+                  [=] (uint64_t at) { return manual ? stopped : playingFrom (0.0, 135.0, 44100.0, at); },
+                  [&] (uint64_t at, uint32_t, Events& e) {
+                      if (manual && at == 0) a.set (e, "Trigger", 1.0);
+                  });
+        CHECK (l == r);
+        return l;
+    };
+    const auto roll = play (64, 0, 1.0, false);
+    const auto even = play (64, 0, 0.0, false);
+    CHECK (roll == play (37, 0, 1.0, false));
+    CHECK (even == play (64, 3, 0.0, false));
+    CHECK (play (64, 0, 0.0, true) == play (64, 3, 1.0, true));
+    // Roll leans on the first hit, Push on the next. The same row step has
+    // different weight on the second pass. The gap stays on the same tick.
+    const auto push = play (64, 1, 1.0, false);
+    CHECK (rms (roll, tick, tick) > 1.6 * rms (roll, 2 * tick, tick));
+    CHECK (rms (push, 2 * tick, tick) > rms (push, tick, tick));
+    CHECK (rms (roll, 6 * tick, tick) > 1.1 * rms (roll, tick, tick));
+    CHECK (rms (roll, 0, tick) == 0.0 && rms (push, 0, tick) == 0.0);
+    // Free-running subs differ in phase even on equal notes. Compare the
+    // same hit against its own depth-zero render, with the same phase.
+    CHECK (rms (roll, tick, tick) > 0.75 * rms (even, tick, tick));
+    CHECK (rms (roll, 2 * tick, tick) < 0.50 * rms (even, 2 * tick, tick));
+}
+
 // Check the sound as loaded, with the SP-16's sample rate and callback size.
 // At 135 BPM each sixteenth lasts exactly 4,900 frames.
 void testSp16Bank (const std::string& folder)
@@ -2246,6 +2295,7 @@ void testSp16Bank (const std::string& folder)
     {
         Instance a (44100, 64);
         CHECK (a.loadPreset (patch.key));
+        CHECK (a.value ("Accent Depth") > 0.0);
         const bool five = patch.first == 1 && patch.second == 5;
         CHECK (a.value ("Clock Div") == a.valueOf ("Clock Div", "1/16"));
         CHECK (a.value ("Rhythm 1") == patch.first && a.value ("Rhythm 2") == patch.second);
@@ -2977,7 +3027,7 @@ int main (int argc, char** argv)
     testReleaseBeforeNextPress();
     if (! sp16Edition) testScreenReportRetry(), testPageEditWithHostValue();
     demos (argv[2]);
-    if (sp16Edition) testSp16Bank (argv[2]);
+    if (sp16Edition) testSp16Accents(), testSp16Bank (argv[2]);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

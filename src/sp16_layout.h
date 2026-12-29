@@ -37,7 +37,7 @@ inline constexpr Page pages[] = {
     { "TUNE", "Tune", "VCO", 2, { I::vco1Wave, I::vco2Wave, I::fineTune, I::quantize, I::seqOct, I::volume } },
     { "MIX", "Mixer", "Mixer", 3, { I::vco1Level, I::vco1Sub1Level, I::vco1Sub2Level, I::vco2Level, I::vco2Sub1Level, I::vco2Sub2Level } },
     { "FILTER", "Filter", "Filter", 4, { I::cutoff, I::resonance, I::vcfEgAmt, I::vcfAttack, I::vcfDecay, I::egMode } },
-    { "AMP", "Amp", "Amp", 5, { I::vcaAttack, I::vcaDecay, I::volume, I::egMode, I::cutoff, I::resonance } },
+    { "AMP", "Amp", "Amp", 5, { I::vcaAttack, I::vcaDecay, I::volume, I::egMode, I::accentShape, I::accentDepth } },
 };
 constexpr int pageCount = int (sizeof (pages) / sizeof (pages[0]));
 inline constexpr const char* tabNames[] = { "RHYTHM", "SEQ", "VCO", "MIX", "FILTER", "AMP" };
@@ -65,6 +65,7 @@ inline constexpr const char* shortNames[] = {
     "R1 to Seq 1", "R2 to Seq 1", "R3 to Seq 1", "R4 to Seq 1",
     "R1 to Seq 2", "R2 to Seq 2", "R3 to Seq 2", "R4 to Seq 2",
     "Pulse logic", "Clock rate", "Run", "Reset", "Next step", "Trigger", "Fine tune",
+    "Accent map", "Accent amt",
 };
 static_assert (std::size (shortNames) == I::count);
 
@@ -100,6 +101,8 @@ inline const char* purpose (uint32_t id, bool on)
         case I::reset: return "Return both rows to step one";
         case I::next: return "Advance both rows by one step";
         case I::trigger: return "Fire both envelopes";
+        case I::accentShape: return "Choose which steps stand out";
+        case I::accentDepth: return "Soften the quieter steps";
         case I::fineTune: return "Tune both oscillators in cents";
         default: return "";
     }

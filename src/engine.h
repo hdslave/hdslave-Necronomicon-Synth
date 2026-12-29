@@ -24,6 +24,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#ifdef NECRONOMICON_SP16
+#include <iterator>
+#endif
 #if defined(NECRONOMICON_SP16) && defined(__arm__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -580,6 +583,7 @@ public:
         mixHeld = 0.0f;
 #ifdef NECRONOMICON_SP16
         mixPast = mixFuture = 0.0f;
+        softness = 0.0f;
 #endif
         dtFrom[0] = dtFrom[1] = gainFrom = std::nanf (""); // nothing worked out yet (and the rate may have changed)
         egFrom[0] = egFrom[1] = egFrom[2] = egFrom[3] = std::nanf ("");
@@ -619,6 +623,7 @@ public:
             return;
         knob[id] = v;
 #ifdef NECRONOMICON_SP16
+        if (id == ParamId::run || id == ParamId::egMode) softness = 0.0f;
         if (id == ParamId::run || id == ParamId::clockDiv) screenHits = 0;
         if (id == ParamId::run)
         {
@@ -667,6 +672,7 @@ public:
         {
 #ifdef NECRONOMICON_SP16
             tail = {}; // Trigger now owns the envelope.
+            clearAccent();
 #endif
             silenced = false;
             if (outlived)
@@ -708,6 +714,7 @@ public:
     void noteOn (int key, int32_t noteId = -1, int channel = 0)
     {
         silenced = false;
+        clearAccent();
         const Note note { key, noteId, channel };
         if (knob[ParamId::run] >= 0.5f)
         {
@@ -845,6 +852,7 @@ public:
     void loaded()
     {
 #ifdef NECRONOMICON_SP16
+        clearAccent();
         if (shown[0] >= 0 || shown[1] >= 0)
         {
             shown[0] = shown[1] = -1;
@@ -863,6 +871,7 @@ public:
 #ifdef NECRONOMICON_SP16
     void panic (bool all = true)
     {
+        clearAccent();
         tail = {};
         if (all && (shown[0] >= 0 || shown[1] >= 0))
             shown[0] = shown[1] = -1, dirty = true;
@@ -1030,6 +1039,47 @@ private:
     }
 #endif
 
+#ifdef NECRONOMICON_SP16
+    // The row gives each step a role. A second contour moves against that row,
+    // so even a string of equal pitches has a different stress on later passes.
+    // Derive both from the musical position. No random state or clock offset.
+    float softness = 0.0f;
+    void clearAccent()
+    {
+        if (softness != 0.0f)
+            softness = 0.0f, dirty = true;
+    }
+
+    void accentHit (int64_t n, unsigned rows)
+    {
+        if (knob[ParamId::accentDepth] == 0.0f || egMode() != 1)
+        {
+            softness = 0.0f;
+            return;
+        }
+        // 0 = full strength. Roll leads on one, Push on two, Lift on four,
+        // and Echo pairs each strong note with a softer answer.
+        static constexpr float shapes[][4] {
+            { 0.00f, 0.94f, 0.42f, 0.22f },
+            { 0.58f, 0.00f, 0.96f, 0.28f },
+            { 0.74f, 0.46f, 0.32f, 0.00f },
+            { 0.00f, 0.76f, 0.15f, 1.00f },
+        };
+        static_assert (std::size (shapes) == std::size (accentChoices));
+        const auto& shape = shapes[(int) knob[ParamId::accentShape]];
+        const float a = shape[step[0]], b = shape[step[1]];
+        // Both rows share one pair of envelopes. Let the stronger hit lead.
+        const float row = rows == 3 ? std::min (a, b) : (rows == 1 ? a : b);
+        static constexpr float phrase[16] {
+            0.00f, 0.48f, 0.95f, 0.23f, 0.72f, 0.32f, 0.08f, 0.82f,
+            0.36f, 0.91f, 0.15f, 0.57f, 0.25f, 0.54f, 1.00f, 0.09f
+        };
+        const unsigned t = unsigned (n) & 63u;
+        const unsigned phase = (t + 5 * (t >> 4)) & 15u;
+        softness = 0.60f * row + 0.40f * phrase[phase];
+    }
+#endif
+
     // Clock k from the song's top: each sequencer one of whose generators fires (by the logic) moves on a step, the
     // first after a Play, a jump or Reset playing the step it is on; then the EGs start (EG: On).
     void clock (int64_t k)
@@ -1068,6 +1118,7 @@ private:
             return;
 #ifdef NECRONOMICON_SP16
         if (egMode() == 1) tail = {};
+        accentHit (n, firedRows);
 #endif
         snapPitch();
         if (egMode() == 1)
@@ -1119,7 +1170,11 @@ private:
 #endif
             }
 #ifdef NECRONOMICON_SP16
-            if (firedRows) recordHits (b, firedRows);
+            if (firedRows)
+            {
+                recordHits (b, firedRows);
+                accentHit (b, firedRows);
+            }
 #endif
             snapPitch();
             if (sounds && ! clockedLoud && egMode() == 1)
@@ -1262,6 +1317,17 @@ private:
         vcfEg.decay = egRate[1];
         vcaEg.attack = egRate[2];
         vcaEg.decay = egRate[3];
+#ifdef NECRONOMICON_SP16
+        // Apply the same easing as knob changes to the level and filter sweep.
+        // A softer hit also takes slightly longer to bloom. Leave the clock alone.
+        const float shade = softness * knob[accentDepth];
+        if (shade > 0.0f)
+        {
+            target[gain] *= 1.0f - 0.78f * shade;
+            target[vcfAmt] *= 1.0f - 0.70f * shade;
+            vcaEg.attack *= 1.0f - 0.48f * shade;
+        }
+#endif
         dirty = false;
         moving = true;
     }

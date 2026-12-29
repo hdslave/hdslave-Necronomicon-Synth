@@ -6,8 +6,8 @@ generators, counting the host's clock, move the sequencers.
 
 ![A ripple on R1 and a bright upper jewel show the pulse to Seq 1](rhythm.png)
 
-Version 0.3.3-sp16.4 adds the After Hours bank.
-The original six factory patches, control layout and saved projects remain compatible.
+Version 0.3.3-sp16.5 adds accents to all twelve After Hours presets.
+The six original factory patches and existing projects keep their sound.
 This revision still needs a hands-on check on the SP-16.
 
 ## Start playing
@@ -25,6 +25,29 @@ This revision still needs a hands-on check on the SP-16.
 Open **PRESETS** and choose a sound from **FACTORY**. Try 135 BPM with a straight kick on another
 track. Let the transport run for several bars to hear the accents move. The patch follows your
 project tempo. For a gentler top end, tap **FILTER** and lower **Cutoff**.
+
+### Make the hits move
+
+Play **5 Underpass** and open **AMP**. Lower **K6 · Accent Depth** to zero, then bring it
+back up. The quieter steps now rise a little more slowly and the filter sweeps less.
+Try **K5 · Accent Shape** while the pattern plays.
+
+| Shape | Emphasis |
+|---|---|
+| Roll | Lead with the first hit and ease back on the second |
+| Push | Bring the second hit forward |
+| Lift | Build toward the fourth hit |
+| Echo | Follow each stronger hit with a quiet answer |
+
+Each row follows its own four steps. When both fire together the stronger accent wins.
+A second pattern shifts the emphasis over 64 clock ticks (four bars at 1/16 in 4/4).
+The clock stays steady and Reset starts the phrase again. Accents work on sequencer
+hits with **EG On**. Trigger, pad and keyboard attacks use their usual level.
+
+To hear the new version in an old project, load the sound from **FACTORY** again.
+Save any edits first. Old user presets and projects load with Accent Depth at zero.
+
+### Sounds
 
 | Soft tones | What to listen for |
 |---|---|
@@ -132,7 +155,7 @@ on the same step and its jewels stay dark. A wheel can still ripple if it trigge
 | VCO | TUNE | VCO 1 Wave | VCO 2 Wave | Fine Tune | Quantize | Seq Oct | Volume |
 | MIX | MIX | VCO 1 Level | VCO 1 Sub 1 Level | VCO 1 Sub 2 Level | VCO 2 Level | VCO 2 Sub 1 Level | VCO 2 Sub 2 Level |
 | FILTER | FILTER | Cutoff | Resonance | VCF EG Amt | VCF Attack | VCF Decay | EG |
-| AMP | AMP | VCA Attack | VCA Decay | Volume | EG | Cutoff | Resonance |
+| AMP | AMP | VCA Attack | VCA Decay | Volume | EG | Accent Shape | Accent Depth |
 
 Every parameter is on at least one page. A few are on two, so each tab has what it needs.
 
