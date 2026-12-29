@@ -285,6 +285,11 @@ void testPages()
             CHECK (! std::strstr (page.page_name, banned) && ! std::strstr (page.section_name, banned));
     }
     CHECK (! h.pages->get (h.p, count, &page) && all.size() == paramCount);
+    for (unsigned row : { 3u, 4u })
+    {
+        REQUIRE (h.pages->get (h.p, row, &page));
+        CHECK (page.param_ids[4] == I::swing && page.param_ids[5] == I::humanize);
+    }
     REQUIRE (h.pages->get (h.p, 11, &page));
     CHECK (page.param_ids[4] == I::accentShape && page.param_ids[5] == I::accentDepth);
 

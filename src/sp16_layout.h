@@ -29,8 +29,8 @@ inline constexpr Page pages[] = {
     { "R1-R2", "Rhythm 1-2", "Rhythm", 0, { I::rhythm1, I::rhythm1Seq1, I::rhythm1Seq2, I::rhythm2, I::rhythm2Seq1, I::rhythm2Seq2 } },
     { "R3-R4", "Rhythm 3-4", "Rhythm", 0, { I::rhythm3, I::rhythm3Seq1, I::rhythm3Seq2, I::rhythm4, I::rhythm4Seq1, I::rhythm4Seq2 } },
     { "CLOCK", "Clock", "Rhythm", 0, { I::clockDiv, I::rhythmLogic, I::run, I::reset, I::next, I::trigger } },
-    { "SEQ 1", "Seq 1", "Sequencer", 1, { I::seq1Step1, I::seq1Step2, I::seq1Step3, I::seq1Step4, I::seqOct, I::quantize } },
-    { "SEQ 2", "Seq 2", "Sequencer", 1, { I::seq2Step1, I::seq2Step2, I::seq2Step3, I::seq2Step4, I::seqOct, I::quantize } },
+    { "SEQ 1", "Seq 1", "Sequencer", 1, { I::seq1Step1, I::seq1Step2, I::seq1Step3, I::seq1Step4, I::swing, I::humanize } },
+    { "SEQ 2", "Seq 2", "Sequencer", 1, { I::seq2Step1, I::seq2Step2, I::seq2Step3, I::seq2Step4, I::swing, I::humanize } },
     { "ROUTE", "Seq Route", "Sequencer", 1, { I::seq1Osc, I::seq1Sub1, I::seq1Sub2, I::seq2Osc, I::seq2Sub1, I::seq2Sub2 } },
     { "VCO 1", "VCO 1", "VCO", 2, { I::vco1Freq, I::vco1Sub1, I::vco1Sub2, I::vco1Level, I::vco1Sub1Level, I::vco1Sub2Level } },
     { "VCO 2", "VCO 2", "VCO", 2, { I::vco2Freq, I::vco2Sub1, I::vco2Sub2, I::vco2Level, I::vco2Sub1Level, I::vco2Sub2Level } },
@@ -65,7 +65,7 @@ inline constexpr const char* shortNames[] = {
     "R1 to Seq 1", "R2 to Seq 1", "R3 to Seq 1", "R4 to Seq 1",
     "R1 to Seq 2", "R2 to Seq 2", "R3 to Seq 2", "R4 to Seq 2",
     "Pulse logic", "Clock rate", "Run", "Reset", "Next step", "Trigger", "Fine tune",
-    "Accent map", "Accent amt",
+    "Accent map", "Accent amt", "Swing", "Humanize",
 };
 static_assert (std::size (shortNames) == I::count);
 
@@ -103,6 +103,8 @@ inline const char* purpose (uint32_t id, bool on)
         case I::trigger: return "Fire both envelopes";
         case I::accentShape: return "Choose which steps stand out";
         case I::accentDepth: return "Soften the quieter steps";
+        case I::swing: return "Delay every other tick";
+        case I::humanize: return "Nudge hits early or late";
         case I::fineTune: return "Tune both oscillators in cents";
         default: return "";
     }

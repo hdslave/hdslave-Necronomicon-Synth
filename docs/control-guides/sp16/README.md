@@ -6,7 +6,7 @@ generators, counting the host's clock, move the sequencers.
 
 ![A ripple on R1 and a bright upper jewel show the pulse to Seq 1](rhythm.png)
 
-Version 0.3.3-sp16.5 adds accents to all twelve After Hours presets.
+Version 0.3.3-sp16.6 adds swing and small timing changes to all twelve After Hours presets.
 The six original factory patches and existing projects keep their sound.
 This revision still needs a hands-on check on the SP-16.
 
@@ -41,11 +41,23 @@ Try **K5 · Accent Shape** while the pattern plays.
 
 Each row follows its own four steps. When both fire together the stronger accent wins.
 A second pattern shifts the emphasis over 64 clock ticks (four bars at 1/16 in 4/4).
-The clock stays steady and Reset starts the phrase again. Accents work on sequencer
+Reset starts the phrase again. Accents work on sequencer
 hits with **EG On**. Trigger, pad and keyboard attacks use their usual level.
 
-To hear the new version in an old project, load the sound from **FACTORY** again.
-Save any edits first. Old user presets and projects load with Accent Depth at zero.
+### Loosen the timing
+
+On **5 Underpass**, tap **SEQ**. Turn **K5 · Swing** down to **50%** and **K6 · Humanize**
+to **0 ms** for a straight roll. Bring Swing back to **54%**. Listen to how every second
+sixteenth sits a little later. Bring Humanize back to **1.9 ms** for small pushes and pulls
+between hits. Both knobs affect **both rows** on either SEQ page.
+
+- **Swing** delays every other clock tick. When a pattern uses only even ticks, you will hear
+  the effect of Humanize alone.
+- **Humanize** moves hits slightly early or late. At the factory 1/16 clock in 4/4, each bar
+  starts on time and the timing repeats every four bars. The wheels follow the hits.
+
+Saved projects keep their timing. To hear the new settings, save any edits first and load
+the sound from **FACTORY** again. Projects from before 0.3.3-sp16.5 also start at zero Accent Depth.
 
 ### Sounds
 
@@ -116,7 +128,8 @@ the knob number, its value and what it changes. K1 is on the left, K6 on the rig
 Tap **RHYTHM → R1-R2**. The two lilac plates show which wheels the six knobs control.
 K1 sets R1’s speed. K2 and K3 connect
 it to Seq 1 and Seq 2. K4, K5 and K6 do the same for R2. Tap **SEQ → SEQ 1** to put the four
-steps on the first four knobs, octave range on the fifth and scale on the sixth.
+steps on the first four knobs. K5 and K6 set Swing and Humanize.
+Use **VCO → TUNE** for the scale (K4) and sequencer octave range (K5).
 
 ![Four step pitches on the first four strips of Seq 1](seq.png)
 
@@ -147,8 +160,8 @@ on the same step and its jewels stay dark. A wheel can still ripple if it trigge
 | RHYTHM | R1-R2 | Rhythm 1 | Rhythm 1 > Seq 1 | Rhythm 1 > Seq 2 | Rhythm 2 | Rhythm 2 > Seq 1 | Rhythm 2 > Seq 2 |
 | RHYTHM | R3-R4 | Rhythm 3 | Rhythm 3 > Seq 1 | Rhythm 3 > Seq 2 | Rhythm 4 | Rhythm 4 > Seq 1 | Rhythm 4 > Seq 2 |
 | RHYTHM | CLOCK | Clock Div | Rhythm Logic | Run | Reset | Next | Trigger |
-| SEQ | SEQ 1 | Seq 1 Step 1 | Step 2 | Step 3 | Step 4 | Seq Oct | Quantize |
-| SEQ | SEQ 2 | Seq 2 Step 1 | Step 2 | Step 3 | Step 4 | Seq Oct | Quantize |
+| SEQ | SEQ 1 | Seq 1 Step 1 | Step 2 | Step 3 | Step 4 | Swing | Humanize |
+| SEQ | SEQ 2 | Seq 2 Step 1 | Step 2 | Step 3 | Step 4 | Swing | Humanize |
 | SEQ | ROUTE | Seq 1 > Osc 1 | Seq 1 > Sub 1 | Seq 1 > Sub 2 | Seq 2 > Osc 2 | Seq 2 > Sub 1 | Seq 2 > Sub 2 |
 | VCO | VCO 1 | VCO 1 Freq | VCO 1 Sub 1 | VCO 1 Sub 2 | VCO 1 Level | VCO 1 Sub 1 Level | VCO 1 Sub 2 Level |
 | VCO | VCO 2 | VCO 2 Freq | VCO 2 Sub 1 | VCO 2 Sub 2 | VCO 2 Level | VCO 2 Sub 1 Level | VCO 2 Sub 2 Level |

@@ -155,7 +155,8 @@ same samples as the demo's list.
 
 ## Clocking from the host
 
-- A clock falls on every multiple of Clock Div counted from the song's top, while the host plays. Rhythm n fires on
+- By default the clock ticks at multiples of Clock Div from the top of the song. SP-16 Swing and Humanize
+  shift these times while keeping the same count. Rhythm n fires on
   every n-th clock from the top, so all four fire together on the song's first clock and line up again on their
   common multiples. Each sequencer moves a step when its generators fire (by the logic), and the first time after a
   Play, a jump or Reset it plays the step it is on.
@@ -292,7 +293,7 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.5` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+Version `0.3.3-sp16.6` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
 interfaces from `7e9603d`. It keeps the CLAP id, existing parameter ids, preset keys and state format.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
 
@@ -301,12 +302,20 @@ polyrhythms. Try 5 Underpass over a straight kick at 135 BPM. XOR cancels the sh
 and /5 generators on both rows. The next four ticks play the four steps, then the gap returns.
 For a slower pattern, 4x7 Tunnel puts the bass on the beat and the stab on every seventh sixteenth.
 
-**Accents on SP-16.** In 0.3.3-sp16.5 the twelve After Hours presets use **AMP** K5 (Accent Shape)
+**Accents on SP-16.** Since 0.3.3-sp16.5 the twelve After Hours presets use **AMP** K5 (Accent Shape)
 and K6 (Accent Depth). Try Roll on 5 Underpass, Push on 5 Cold Dub or Echo on 5 Piston. Quieter
 steps rise more slowly and sweep the filter less. The accent follows the two rows and a repeating
-64-tick phrase. The wheels, pitches and clock stay in place. At zero depth the sequencer plays
-evenly. This is the default for the six original presets and for existing saved projects.
-Cutoff and Resonance remain on FILTER.
+64-tick phrase. Zero depth turns accents off, as on the six original presets and projects
+saved before 0.3.3-sp16.5. Cutoff and Resonance remain on FILTER.
+
+**Swing and Humanize on SP-16.** In 0.3.3-sp16.6, **SEQ 1** and **SEQ 2** share two timing
+knobs. K5 divides each pair of ticks from 50% (straight) to 66% (long then short). K6 adds
+up to 6 ms of repeatable early and late movement, capped at 8% of a tick on fast clocks.
+The first tick of each group of 16 stays anchored. The pattern repeats every 64 ticks.
+Both rows and the wheels follow the same clock. Manual triggers stay immediate.
+Try 54% and 1.9 ms on 5 Underpass. For the previous timing, set 50% and 0 ms.
+Projects saved before this version use those defaults. Reload from FACTORY for the new
+timing on the twelve After Hours sounds. Quantize and Seq Oct remain on **VCO → TUNE**.
 
 **Sound on SP-16.** Version `0.3.3-sp16.3` reduces aliasing on bright notes and heavily driven patches.
 It smooths each oscillator edge over four inner samples and follows the moving pulse width across a
@@ -356,7 +365,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.5-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.6-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -421,22 +430,23 @@ hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
-These measurements cover audio processing in 0.3.3-sp16.5. They exclude drawing the interface.
+These measurements cover audio processing in 0.3.3-sp16.6. They exclude drawing the interface.
 
 Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
 `tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`
-built as the SP-16 edition; 4 seconds, 2,756 calls; the three MPC cases plus 5 Underpass at two accent depths):
+built as the SP-16 edition, 4 seconds, 2,756 calls). The last three rows use the same 5 Underpass patch.
 
 | Case | Average | Most in one call |
 |---|---|---|
-| Everything busy (`worst`) | 45,120 | 59,223 |
-| The default pattern with a shorter decay (`typical`) | 22,146 | 57,023 |
-| Stopped | 664 | 5,425 |
-| 5 Underpass, Accent Depth at zero | 46,926 | 52,986 |
-| 5 Underpass, Accent Depth at 94% | 46,855 | 53,989 |
+| Everything busy (`worst`) | 45,145 | 59,368 |
+| The default pattern with a shorter decay (`typical`) | 22,171 | 57,168 |
+| Stopped | 669 | 5,430 |
+| 5 Underpass, straight, Accent Depth at zero | 46,952 | 53,049 |
+| 5 Underpass, straight, Accent Depth at 94% | 46,881 | 54,054 |
+| 5 Underpass, 54% Swing, 1.9 ms Humanize, Accent Depth at 94% | 46,790 | 54,476 |
 
-These are counts in an emulator, not times on a unit: how many the Cortex-A9 retires a cycle, cache misses and the
-page's own drawing are not in them, and the bench links the code into a program rather than loading the `.clap`.
+These are emulated instruction counts. Actual time on the SP-16 also depends on processor throughput
+and cache misses. The benchmark links the code into a program and excludes the cost of drawing the page.
 
 ## Install
 

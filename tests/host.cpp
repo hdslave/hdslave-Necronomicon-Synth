@@ -395,7 +395,7 @@ void testParameters()
 {
     Instance a;
     const uint32_t count = a.params->count (a.plugin);
-    CHECK (count == (sp16Edition ? 60u : 58u));
+    CHECK (count == (sp16Edition ? 62u : 58u));
     std::map<clap_id, int> seen;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -476,6 +476,16 @@ void testState()
         // States through sp16.4 ended at Fine Tune. A load over an accented
         // pattern must restore even hits, including when the host is active.
         CHECK (a.id ("Accent Shape") == 58 && a.id ("Accent Depth") == 59);
+        CHECK (a.id ("Swing") == 60 && a.id ("Humanize") == 61);
+        CHECK (a.text ("Swing", 0.54) == "54 %" && a.text ("Humanize", 2.5) == "2.5 ms");
+        // The last accented edition had 60 parameters. Loading it over a
+        // running groove returns the clock to straight time.
+        saved.resize (12 + 60 * 8);
+        saved[8] = 60;
+        reader.at = 0;
+        b.setup ({ { "Swing", 0.60 }, { "Humanize", 4 } });
+        CHECK (b.state->load (b.plugin, &is));
+        CHECK (b.value ("Swing") == 0.50 && b.value ("Humanize") == 0.0);
         saved.resize (12 + 58 * 8);
         saved[8] = 58;
         reader.at = 0;
@@ -2250,6 +2260,37 @@ void testScreenColorClock()
     draw ({ true, 150, 0, false }, 153600); CHECK (pixels == start);
 }
 
+void testSp16Timing()
+{
+    // At 135 BPM a straight tick is 4,900 frames. The first played tick
+    // of 5 Underpass is delayed by 392 frames, then nudged 0.608 ms early.
+    constexpr int tick = 4900;
+    auto play = [] (int block, double swing, double ms, bool manual) {
+        Instance a (44100, block);
+        CHECK (a.loadPreset ("5-underpass"));
+        a.setup ({ { "Swing", swing }, { "Humanize", ms } });
+        std::vector<float> l, r;
+        a.render (20 * tick, block, l, r,
+                  [=] (uint64_t at) { return manual ? stopped : playingFrom (0.0, 135.0, 44100.0, at); },
+                  [&] (uint64_t at, uint32_t, Events& e) {
+                      if (manual && at == 0) a.set (e, "Trigger", 1.0);
+                  });
+        CHECK (l == r);
+        return l;
+    };
+    const auto straight = play (64, .50, 0.0, false);
+    const auto swung = play (64, .54, 0.0, false);
+    const auto human = play (64, .54, 1.9, false);
+    CHECK (human == play (37, .54, 1.9, false));
+    CHECK (human == play (512, .54, 1.9, false));
+    CHECK (play (64, .50, 0.0, true) == play (64, .54, 1.9, true));
+    const auto first = [] (const std::vector<float>& x) {
+        return std::find_if (x.begin(), x.end(), [] (float v) { return v != 0.0f; }) - x.begin();
+    };
+    CHECK (first (swung) - first (straight) == 392);
+    CHECK (first (human) - first (straight) == 366);
+}
+
 // A repeated single pitch isolates dynamics from the notes and wheel routing.
 void testSp16Accents()
 {
@@ -2258,7 +2299,7 @@ void testSp16Accents()
         Instance a (44100, block);
         CHECK (a.loadPreset ("5-underpass"));
         a.setup ({ { "Seq 1 Step 4", a.value ("Seq 1 Step 1") }, { "Seq 2 Step 4", a.value ("Seq 2 Step 1") },
-                   { "Accent Shape", double (shape) }, { "Accent Depth", depth } });
+                   { "Accent Shape", double (shape) }, { "Accent Depth", depth }, { "Swing", 0.50 }, { "Humanize", 0 } });
         std::vector<float> l, r;
         a.render (20 * tick, block, l, r,
                   [=] (uint64_t at) { return manual ? stopped : playingFrom (0.0, 135.0, 44100.0, at); },
@@ -2296,6 +2337,8 @@ void testSp16Bank (const std::string& folder)
         Instance a (44100, 64);
         CHECK (a.loadPreset (patch.key));
         CHECK (a.value ("Accent Depth") > 0.0);
+        CHECK (a.value ("Swing") > 0.50 && a.value ("Swing") < 0.56);
+        CHECK (a.value ("Humanize") > 0.0 && a.value ("Humanize") < 4.0);
         const bool five = patch.first == 1 && patch.second == 5;
         CHECK (a.value ("Clock Div") == a.valueOf ("Clock Div", "1/16"));
         CHECK (a.value ("Rhythm 1") == patch.first && a.value ("Rhythm 2") == patch.second);
@@ -3027,7 +3070,7 @@ int main (int argc, char** argv)
     testReleaseBeforeNextPress();
     if (! sp16Edition) testScreenReportRetry(), testPageEditWithHostValue();
     demos (argv[2]);
-    if (sp16Edition) testSp16Accents(), testSp16Bank (argv[2]);
+    if (sp16Edition) testSp16Timing(), testSp16Accents(), testSp16Bank (argv[2]);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

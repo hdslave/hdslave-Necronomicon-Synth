@@ -30,7 +30,7 @@ enum : uint32_t
     rhythm1Seq2, rhythm2Seq2, rhythm3Seq2, rhythm4Seq2,
     rhythmLogic, clockDiv, run, reset, next, trigger, fineTune,
 #ifdef NECRONOMICON_SP16
-    accentShape, accentDepth,
+    accentShape, accentDepth, swing, humanize,
 #endif
     count
 };
@@ -38,7 +38,13 @@ enum : uint32_t
 
 enum class Kind : uint8_t { continuous, integer, choice, button };
 // How a value reads: what the knob does, for its text.
-enum class Unit : uint8_t { vcoHz, cutoffHz, attack, decay, percent, bipolar, divisor, plainInt, step, cents, choice, button };
+enum class Unit : uint8_t
+{
+    vcoHz, cutoffHz, attack, decay, percent, bipolar, divisor, plainInt, step, cents, choice, button,
+#ifdef NECRONOMICON_SP16
+    milliseconds,
+#endif
+};
 
 struct Param
 {
@@ -195,6 +201,8 @@ inline constexpr Param paramTable[] = {
 #ifdef NECRONOMICON_SP16
     CHOICE (accentShape, "Accent Shape", "VCA", accentChoices, 0.0f),
     CONT (accentDepth, "Accent Depth", "VCA", 0.0f, 1.0f, 0.0f, percent),
+    CONT (swing, "Swing", "Rhythm", 0.50f, 0.66f, 0.50f, percent),
+    CONT (humanize, "Humanize", "Rhythm", 0.0f, 6.0f, 0.0f, milliseconds),
 #endif
 };
 #undef CONT
@@ -255,6 +263,9 @@ inline void formatParam (const Param& p, float v, char* text, uint32_t size, flo
         case Unit::cutoffHz: hz (cutoffHz (v)); break;
         case Unit::attack: time (attackSeconds (v)); break;
         case Unit::decay: time (decaySeconds (v)); break;
+#ifdef NECRONOMICON_SP16
+        case Unit::milliseconds: std::snprintf (text, size, "%.1f ms", v); break;
+#endif
         case Unit::percent: std::snprintf (text, size, "%.0f %%", v * 100.0f); break;
         case Unit::bipolar: std::snprintf (text, size, "%+.0f %%", v * 100.0f); break;
         case Unit::divisor: std::snprintf (text, size, "1/%d", (int) v); break;

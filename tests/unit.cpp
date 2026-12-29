@@ -212,6 +212,91 @@ void testBandLimited()
 }
 
 #ifdef NECRONOMICON_SP16
+void testSp16Timing()
+{
+    using namespace ParamId;
+    Engine e;
+    for (const auto& p : paramTable) e.set (p.id, p.def);
+    e.set (rhythm1, 1);
+    e.set (rhythm2, 1);
+    e.set (swing, .54f);
+    e.set (humanize, 2.0f);
+    e.prepare (44100, 64);
+    float l[64], r[64];
+    int at = 0;
+    auto advance = [&] (int end) {
+        while (at < end)
+        {
+            const int n = std::min (end - at, 64);
+            e.transport (true, at / 19600.0, 135.0, n);
+            e.render (l, r, n);
+            at += n;
+        }
+    };
+    // A pair spans exactly 9,800 frames before the signed offsets. The wheel
+    // must cross with the sequencer, including a clock earlier than nominal.
+    advance (2632);
+    CHECK (e.clockFraction (0, true) == 2048);
+    for (int k = 1; k <= 80; ++k)
+    {
+        const int nominal = k * 4900 + (k % 2) * 392;
+        const int tolerance = k % 16 == 0 ? 0 : 89;
+        advance (nominal - tolerance);
+        CHECK ((e.screenPosition() >> 4) == uint64_t (k - 1));
+        while ((e.screenPosition() >> 4) < uint64_t (k) && at <= nominal + tolerance)
+            advance (at + 1);
+        CHECK ((e.screenPosition() >> 4) == uint64_t (k));
+        CHECK ((e.screenPosition() & 15u) == unsigned ((k % 4) * 5));
+        CHECK (e.clockFraction (0, true) <= 1);
+        if (k == 1 || k == 65) CHECK (at - 1 == nominal - 28);
+        if (k == 2) CHECK (at - 1 == nominal + 42);
+        if (k == 8) CHECK (at - 1 == nominal - 56);
+    }
+    // A seek between the nominal and delayed hit must leave it pending.
+    e.reset();
+    at = 4900;
+    advance (5264);
+    CHECK ((e.screenPosition() >> 4) == 0);
+    advance (5265);
+    CHECK ((e.screenPosition() >> 4) == 1);
+    // After an early hit a seek to the straight grid does not fire it again.
+    e.reset();
+    at = 8 * 4900;
+    advance (at + 1);
+    CHECK ((e.screenPosition() >> 4) == 8 && e.clockFraction (0, true) > 0);
+
+    // Changing division just before a delayed tick must not skip that tick.
+    e.set (clockDiv, 3);
+    e.reset();
+    at = 4900;
+    advance (5000);
+    e.set (clockDiv, 5);
+    advance (5264);
+    CHECK ((e.screenPosition() >> 4) == 0);
+    advance (5265);
+    CHECK ((e.screenPosition() >> 4) == 1);
+    e.press (reset);
+    advance (9843);
+    CHECK (e.screenPosition() == 0 && e.clockFraction (0, true) < 2);
+
+    // The 1/64 clock at the maximum host tempo is only 180 samples long.
+    // Even maximum swing and humanization must leave each tick distinct.
+    e.set (clockDiv, 9);
+    e.set (swing, .66f);
+    e.set (humanize, 6.0f);
+    e.prepare (48000, 64);
+    uint64_t prev = 0;
+    for (int frame = 0; frame <= 64 * 180; frame += 60)
+    {
+        e.transport (true, frame / 2880.0, 1000.0, 60);
+        e.render (l, r, 60);
+        const uint64_t k = e.screenPosition() >> 4;
+        CHECK (k == prev || k == prev + 1);
+        if (frame % (16 * 180) == 0) CHECK (k == unsigned (frame / 180));
+        prev = k;
+    }
+}
+
 void testSp16Signal()
 {
     // A narrow pulse straddles the wrap at high pitch. Its width is 0.05 + 0.9 * sub phase.
@@ -279,6 +364,7 @@ int main()
     testBandLimited();
 #ifdef NECRONOMICON_SP16
     testSp16Signal();
+    testSp16Timing();
 #endif
 #if defined(__arm__) && defined(NECRONOMICON_SP16)
     {

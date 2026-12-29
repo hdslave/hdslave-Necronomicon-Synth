@@ -917,7 +917,15 @@ public:
         if (screenHome) return 0;
         if (! visible || ! playing || knob[ParamId::run] < .5f) return previous;
         if (resetWanted || lastClock < origin) return 0;
-        const double part = position / clockBeats() - double (lastClock);
+        const double grid = clockBeats();
+        double part;
+        if (knob[ParamId::swing] <= 0.5f && knob[ParamId::humanize] == 0.0f)
+            part = position / grid - double (lastClock);
+        else
+        {
+            const double from = tickBeat (lastClock, grid);
+            part = (position - from) / (tickBeat (lastClock + 1, grid) - from);
+        }
         return part > 0 ? unsigned (std::min (part * 4096.0, 4095.0)) : 0;
     }
 #endif
@@ -962,7 +970,11 @@ public:
             {
                 if (regridWanted)
                     regrid();
+#ifdef NECRONOMICON_SP16
+                const double next = tickBeat (lastClock + 1, clockBeats());
+#else
                 const double next = (double) (lastClock + 1) * clockBeats();
+#endif
                 const double ahead = (next - position) / perFrame;
                 if (ahead <= clockSlack)
                 {
@@ -1012,6 +1024,38 @@ private:
     }
 
 #ifdef NECRONOMICON_SP16
+    // Swing divides each pair of ticks. Small signed offsets repeat every
+    // 64 ticks, with each group of 16 anchored. Both rows and the wheel phase
+    // use this same position, never a running sum of rounded frame counts.
+    double tickBeat (int64_t k, double grid) const
+    {
+        const double straight = double (k) * grid;
+        const double swing = knob[ParamId::swing];
+        const double ms = knob[ParamId::humanize];
+        if (swing <= 0.5 && ms == 0.0) return straight;
+        const double delay = (k & 1) && swing > 0.5 ? (2.0 * swing - 1.0) * grid : 0.0;
+        static constexpr int8_t pushPull[64] {
+            0, -32,  47, -71,   8,  76, -53,  31, -64,  29,  94, -23, -38,  57, -86,  21,
+            0,  64, -36,  17, -56, -88,  45, -14,  78, -65,  34,  93, -23, -47,  13, -77,
+            0, -51,  32,  83, -27,  13, -92,  68,  29, -46, -15,  54,  71, -84,  41, -31,
+            0,  22, -64, -43,  69, -18,  80, -37, -41,  97, -25,  58, -83,  46,  24, -72
+        };
+        // Limit the displacement on very fast clocks so adjacent ticks stay ordered.
+        const double amount = std::min (0.08 * grid, ms * 0.001 * rate * perFrame);
+        return straight + delay + amount * (0.01 * pushPull[unsigned (k) & 63u]);
+    }
+
+    // A shifted tick can straddle the nominal grid in either direction.
+    // One neighbour on each side suffices, even at the maximum settings.
+    int64_t tickAtOrBefore (double beats, double grid) const
+    {
+        const int64_t k = (int64_t) std::floor (beats / grid + 1.0e-9);
+        const double limit = beats + grid * 1.0e-9;
+        if (tickBeat (k, grid) > limit) return k - 1;
+        if (tickBeat (k + 1, grid) <= limit) return k + 1;
+        return k;
+    }
+
     // Two consecutive top crossings per wheel, two route bits each. A cancelled
     // crossing advances the history too, but cannot start a wave or light a jewel.
     uint16_t screenHits = 0;
@@ -1133,8 +1177,13 @@ private:
             if (shownAt[s] < (int64_t) now)
                 shown[s] = -1;
         const double grid = clockBeats();
+#ifdef NECRONOMICON_SP16
+        const int64_t b = tickAtOrBefore (beats, grid);
+        const double late = (beats - tickBeat (b, grid)) / perFrame;
+#else
         const int64_t b = (int64_t) std::floor (beats / grid + 1.0e-9);
         const double late = (beats - (double) b * grid) / perFrame; // frames since the host's clock b
+#endif
         origin = 0;
         regridWanted = resetWanted = false;
 #ifdef NECRONOMICON_SP16
@@ -1209,9 +1258,19 @@ private:
     {
         const double grid = clockBeats();
         // From where the clocks got to: while the place is held behind them, not the place.
+#ifdef NECRONOMICON_SP16
+        lastClock = tickAtOrBefore (std::max (position, reached) - perFrame * (1.0 - clockSlack), grid);
+        if (origin != 0)
+        {
+            const double restart = tickBeat (origin, countedGrid);
+            origin = tickAtOrBefore (restart, grid);
+            if (tickBeat (origin, grid) + grid * 1.0e-9 < restart) ++origin;
+        }
+#else
         lastClock = (int64_t) std::floor ((std::max (position, reached) - perFrame * (1.0 - clockSlack)) / grid + 1.0e-9);
         if (origin != 0)
             origin = (int64_t) std::ceil ((double) origin * countedGrid / grid - 1.0e-9);
+#endif
         countedGrid = grid;
         regridWanted = false;
 #ifdef NECRONOMICON_SP16
