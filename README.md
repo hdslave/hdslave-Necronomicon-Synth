@@ -292,9 +292,16 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.2` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+Version `0.3.3-sp16.3` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
 interfaces from `7e9603d`. It keeps the CLAP id, parameters, factory presets and saved state of 0.3.3.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
+
+**Sound on SP-16.** Version `0.3.3-sp16.3` reduces aliasing on bright notes and heavily driven patches.
+It smooths each oscillator edge over four inner samples and follows the moving pulse width across a
+divider change. The soft ceiling runs at twice the output rate. A 45-tap low-pass filter removes upper
+harmonics before downsampling and compensates for the smoother edges in the passband. The oscillator
+and filter together retain the original delay of 12 output samples. The mixer drive, ladder, envelope
+times, tuning and controls are unchanged.
 
 **Note releases on SP-16.** The key map above applies with one important difference for existing patterns.
 The SP-16 follows sections 4.3–4.5 of the [note specification](https://github.com/hdslave/sp16plugins/blob/637143d/SPEC.md#4-notes).
@@ -337,7 +344,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.2-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.3-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -346,9 +353,12 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
 - `make sp16-test` checks its glibc symbol versions (`sp16-check-glibc`), then runs under `qemu-arm -cpu cortex-a9`
   with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
-  `tests/fingerprint-sp16.txt`. That file has its own hashes: the ARM build's arithmetic differs from the MPC's in the
-  last bits. This revision updates 21 of the 50 SP-16 references for the release behaviour above. The six
-  factory presets and the two performance cases retain their previous hashes.
+  `tests/fingerprint-sp16.txt`. The two targets use separate sound references. The new oscillator and output
+  filter change all 50 SP-16 fingerprints. The optimized oscillator and NEON filter match all 50 renders
+  of the same signal path with scalar filtering. The MPC fingerprints are unchanged.
+- At 44.1 kHz with the filter open, `tests/unit.cpp` checks a held 3,172 Hz square, pulse and saw.
+  The seventh harmonic lands just above Nyquist. Energy outside the harmonics must stay at least
+  55 dB below the total at normal level and 45 dB below at full oscillator level and volume.
 - `make sp16-sanitize` builds and runs `tests/unit.cpp`, `tests/host.cpp` and `tests/sp16.cpp` with `NECRONOMICON_SP16` under AddressSanitizer and UBSan.
 - `make sp16-preview` builds a Linux arm64 copy for the DriftOS desktop preview,
   `build/preview/data/driftos/Plugins/Necronomicon.clap`.
@@ -399,7 +409,7 @@ hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
-These measurements cover audio processing in 0.3.3-sp16.2. They exclude drawing the interface.
+These measurements cover audio processing in 0.3.3-sp16.3. They exclude drawing the interface.
 
 Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
 `tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`
@@ -407,9 +417,9 @@ built as the SP-16 edition; 4 seconds, 2,756 calls; the same patches as the MPC 
 
 | Case | Average | Most in one call |
 |---|---|---|
-| Everything busy (`worst`) | 54,848 | 69,325 |
-| The default pattern with a shorter decay (`typical`) | 25,515 | 64,604 |
-| Stopped | 684 | 5,382 |
+| Everything busy (`worst`) | 45,123 | 59,135 |
+| The default pattern with a shorter decay (`typical`) | 22,149 | 56,981 |
+| Stopped | 669 | 5,430 |
 
 These are counts in an emulator, not times on a unit: how many the Cortex-A9 retires a cycle, cache misses and the
 page's own drawing are not in them, and the bench links the code into a program rather than loading the `.clap`.

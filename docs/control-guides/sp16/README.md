@@ -6,7 +6,8 @@ generators, counting the host's clock, move the sequencers.
 
 ![A ripple on R1 and a bright upper jewel show the pulse to Seq 1](rhythm.png)
 
-Version 0.3.3-sp16.2 keeps the six factory presets, controls and saved projects compatible.
+Version 0.3.3-sp16.3 reduces aliasing on high notes and when you turn the mixer levels up.
+The six factory patches, control layout and saved projects remain compatible.
 This revision still needs a hands-on check on the SP-16.
 
 ## Start playing

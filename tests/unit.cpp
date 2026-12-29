@@ -83,16 +83,19 @@ void testSubsLocked()
             o.takeDivisors();
             const float level[3] = { 1.0f, 1.0f, 1.0f };
             int vcoCycles = 0, subCycles = 0;
-            float before = 0.0f, now = 0.0f;
+            Edges edges;
             bool locked = true, bounded = true;
             float lastSub = 0.0f;
             for (int i = 0; i < 200000; ++i)
             {
                 const float dt = 0.001f + 0.04f * (float) (random() % 1000) / 1000.0f;
                 const float p = o.phase;
-                const float out = stepVco (o, wave, dt, level, before, now);
-                bounded &= std::isfinite (out) && std::fabs (out) <= 3.0f && std::fabs (before) < 4.0f && std::fabs (now) < 4.0f;
-                before = now = 0.0f;
+                const float out = stepVco (o, wave, dt, level, edges);
+                bounded &= std::isfinite (out) && std::fabs (out) <= 3.0f && std::fabs (edges.before) < 4.0f && std::fabs (edges.now) < 4.0f;
+#ifdef NECRONOMICON_SP16
+                bounded &= std::fabs (edges.past) < 4.0f && std::fabs (edges.future) < 4.0f;
+#endif
+                edges = {};
                 const float sub = ((float) o.count[0] + o.phase) * o.inv[0];
                 if (o.phase < p) // the VCO began a cycle
                 {
@@ -114,26 +117,36 @@ void testSubsLocked()
     o.phase = 0.99f;
     o.wanted[0] = 4;
     const float level[3] = { 0.0f, 1.0f, 0.0f };
-    float before = 0.0f, now = 0.0f;
-    stepVco (o, 2, 0.02f, level, before, now);
+    Edges edges;
+    stepVco (o, 2, 0.02f, level, edges);
     CHECK (o.divisor[0] == 4 && o.count[0] == 0 && std::fabs (o.phase - 0.01f) < 1e-6f);
     // The saw's jump from 11/16 to 0 was corrected: -2 * 11/16 at half a sample ago.
-    CHECK (std::fabs (before - 0.5f * (-2.0f * 11.0f / 16.0f) * 0.25f) < 1e-5f);
+#ifdef NECRONOMICON_SP16
+    const float height = -2.0f * 11.0f / 16.0f;
+    CHECK (std::fabs (edges.past - height / 384.0f) < 1e-5f);
+    CHECK (std::fabs (edges.before - height * 77.0f / 384.0f) < 1e-5f);
+    CHECK (std::fabs (edges.now + edges.before) < 1e-5f);
+    CHECK (std::fabs (edges.future + edges.past) < 1e-5f);
+#else
+    CHECK (std::fabs (edges.before - 0.5f * (-2.0f * 11.0f / 16.0f) * 0.25f) < 1e-5f);
+#endif
 }
 // The energy away from the harmonics of f0 in a held tone of one output (VCO 1 or one of its subs at divisor 3, each
 // wave), in dB under the total: aliasing. A Blackman-Harris window over 65,536 frames at 48 kHz; a harmonic's bins
 // are those within 6 of it.
-double offHarmonic (int wave, int output, float knob)
+double offHarmonic (int wave, int output, float knob, double rate = 48000.0, bool hot = false)
 {
     static Engine e; // large: not on the stack
     e = Engine {};
     for (uint32_t i = 0; i < paramCount; ++i)
         e.set (paramTable[i].id, paramTable[i].def);
-    e.prepare (48000.0, 128);
+    e.prepare (rate, 128);
     using namespace ParamId;
     const uint32_t levels[6] = { vco1Level, vco1Sub1Level, vco1Sub2Level, vco2Level, vco2Sub1Level, vco2Sub2Level };
     for (int i = 0; i < 6; ++i)
-        e.set (levels[i], i == output ? 0.6f : 0.0f);
+        e.set (levels[i], i == output ? (hot ? 1.0f : 0.6f) : 0.0f);
+    if (hot)
+        e.set (volume, 1.0f);
     for (uint32_t id = rhythm1Seq1; id <= rhythm4Seq2; ++id)
         e.set (id, 0.0f);
     e.set (vco1Wave, (float) wave), e.set (vco1Sub1, 3.0f), e.set (vco1Sub2, 3.0f), e.set (quantize, 0.0f), e.set (vco1Freq, knob);
@@ -171,7 +184,7 @@ double offHarmonic (int wave, int output, float knob)
         }
     }
     // A sub repeats every 3 of the VCO's cycles, and so does the pulse (its width follows SUB 1).
-    const double f0 = vcoHz (knob) / (output == 0 && wave != 1 ? 1.0 : 3.0), bin = 48000.0 / (double) n;
+    const double f0 = vcoHz (knob) / (output == 0 && wave != 1 ? 1.0 : 3.0), bin = rate / (double) n;
     double total = 0.0, off = 0.0;
     for (size_t k = 2; k < n / 2; ++k)
     {
@@ -197,6 +210,65 @@ void testBandLimited()
                 CHECK (db < -45.0);
             }
 }
+
+#ifdef NECRONOMICON_SP16
+void testSp16Signal()
+{
+    // A narrow pulse straddles the wrap at high pitch. Its width is 0.05 + 0.9 * sub phase.
+    // Both falls fit in one inner sample, with the divider changing from 16 to 8 in between.
+    Vco o;
+    o.wanted[0] = 16;
+    o.takeDivisors();
+    o.count[0] = 15;
+    o.phase = 0.94f;
+    o.width = 0.05f + 0.9f * (15.0f + o.phase) / 16.0f;
+    o.wanted[0] = 8;
+    const float level[] = { 1.0f, 0.0f, 0.0f };
+    Edges got, expected;
+    stepVco (o, 1, 0.12f, level, got);
+    expected.add (-2.0f, 0.5f + 0.05f / ((1.0f - 0.9f / 16) * 0.12f));
+    expected.add (2.0f, 0.5f);
+    expected.add (-2.0f, 0.5f - 0.05f / ((1.0f - 0.9f / 8) * 0.12f));
+    CHECK (std::fabs (got.past - expected.past) < 1e-5f && std::fabs (got.before - expected.before) < 1e-5f);
+    CHECK (std::fabs (got.now - expected.now) < 1e-5f && std::fabs (got.future - expected.future) < 1e-5f);
+
+    // Exercise both phases and all ring positions. Compare the impulse response with
+    // its scalar convolution, including a full silent tail and a reset mid-impulse.
+    Decimator f;
+    f.design();
+    double dc = 0.0;
+    for (int phase = 0; phase < 2; ++phase)
+    {
+        for (int delay = 0; delay < 24; ++delay)
+        {
+            f.clear();
+            for (int n = 0; n < delay; ++n)
+                CHECK (f.push (0, 0) == 0.0f);
+            for (int i = 0; i < 24; ++i)
+            {
+                const float y = f.push (i == 0 && phase == 0, i == 0 && phase == 1);
+                CHECK (y == f.coeff[46 + phase - 2 * i]);
+                if (delay == 0)
+                    dc += y;
+            }
+            CHECK (f.push (0, 0) == 0.0f && f.silent());
+        }
+    }
+    CHECK (std::fabs (dc - 1.0) < 1e-6);
+    f.push (1, 1);
+    f.clear();
+    for (int n = 0; n < 24; ++n)
+        CHECK (f.push (0, 0) == 0.0f);
+
+    // On the SP-16 at 44.1 kHz, the seventh harmonic of this pitch lies just
+    // above Nyquist. Test both the normal and fully driven output stages.
+    for (int wave = 0; wave < 3; ++wave)
+    {
+        CHECK (offHarmonic (wave, 0, 0.9f, 44100.0) < -55.0);
+        CHECK (offHarmonic (wave, 0, 0.9f, 44100.0, true) < -45.0);
+    }
+}
+#endif
 } // namespace
 
 int main()
@@ -205,6 +277,9 @@ int main()
     testQuantize();
     testSubsLocked();
     testBandLimited();
+#ifdef NECRONOMICON_SP16
+    testSp16Signal();
+#endif
 #if defined(__arm__) && defined(NECRONOMICON_SP16)
     {
         auto refExp2 = [] (float x) {

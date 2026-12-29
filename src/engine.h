@@ -24,6 +24,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(NECRONOMICON_SP16) && defined(__arm__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace necronomicon
 {
@@ -203,8 +206,7 @@ struct Envelope
 // A VCO and its two subharmonics. A sub counts the VCO's cycles: its phase is (cycles counted + the VCO's phase) /
 // divisor, so it stays locked to the VCO whatever the VCO does, and every one of its jumps falls on a VCO cycle's
 // start (or, for a square, on its own half). A new divisor is taken at the VCO's next cycle.
-// Square, pulse and sawtooth are band-limited with polynomial BLEP residuals over two samples; the mix runs one
-// sample behind so an edge can correct the sample before it too.
+// Polynomial BLEP residuals smooth each step. Hold the mix until the last edge that can affect it is known.
 struct Vco
 {
     float phase = 0.0f;
@@ -226,17 +228,37 @@ struct Vco
     }
 };
 
-// A step of `h` `d` samples before now: shares of it for the held sample and for the current one.
-[[gnu::always_inline]] inline void blep (float h, float d, float& before, float& now)
+// Accumulate the step of height h that happened d inner samples ago.
+struct Edges
 {
-    before += 0.5f * h * d * d;
-    now -= 0.5f * h * (1.0f - d) * (1.0f - d);
-}
+    float before = 0.0f, now = 0.0f;
+#ifdef NECRONOMICON_SP16
+    float past = 0.0f, future = 0.0f;
+#endif
+
+    [[gnu::always_inline]] void add (float h, float d)
+    {
+#ifdef NECRONOMICON_SP16
+        // Integral of a cubic B-spline. Only an actual edge pays for the four
+        // corrections, shared by both oscillators and all their subharmonics.
+        auto fourth = [] (float v) { const float q = v * v; return q * q; };
+        const float scale = h * (1.0f / 24.0f);
+        const float a = fourth (d), b = fourth (1.0f - d);
+        past += scale * a;
+        before += scale * (fourth (1.0f + d) - 4.0f * a);
+        now -= scale * (fourth (2.0f - d) - 4.0f * b);
+        future -= scale * b;
+#else
+        before += 0.5f * h * d * d;
+        now -= 0.5f * h * (1.0f - d) * (1.0f - d);
+#endif
+    }
+};
 
 // One sample of a VCO and its subs at increment dt (cycles a sample): returns the sum of the three outputs at their
-// levels (level[0] the VCO, level[1] and [2] its subs) and adds their edges' corrections to `before` and `now`.
+// levels (level[0] the VCO, level[1] and [2] its subs) and adds the edge corrections.
 // wave: 0 all square; 1 the VCO a pulse whose width SUB 1's sawtooth sweeps, the subs sawtooth; 2 all sawtooth.
-[[gnu::always_inline]] inline float stepVco (Vco& o, int wave, float dt, const float* level, float& before, float& now)
+[[gnu::always_inline]] inline float stepVco (Vco& o, int wave, float dt, const float* level, Edges& edges)
 {
     const float p0 = o.phase;
     float p1 = p0 + dt;
@@ -245,6 +267,37 @@ struct Vco
     if (wrapped)
         p1 -= 1.0f, ago = p1 / dt;
     o.phase = p1;
+#ifdef NECRONOMICON_SP16
+    // Between cycle boundaries both dividers stay fixed. Only square subs
+    // need the previous phase, and only when they could have crossed halfway.
+    if (! wrapped)
+    {
+        const float s1 = ((float) o.count[0] + p1) * o.inv[0];
+        const float s2 = ((float) o.count[1] + p1) * o.inv[1];
+        const float saw = 2.0f * s1 - 1.0f;
+        const float w0 = o.width, w1 = wave == 1 ? 0.5f + pwmDepth * saw : 0.5f;
+        o.width = w1;
+        float subs;
+        if (wave != 0)
+        {
+            subs = level[1] * saw + level[2] * (2.0f * s2 - 1.0f);
+            if (wave == 2)
+                return subs + level[0] * (2.0f * p1 - 1.0f);
+        }
+        else
+        {
+            if (s1 >= 0.5f && ((float) o.count[0] + p0) * o.inv[0] < 0.5f)
+                edges.add (-2.0f * level[1], (s1 - 0.5f) / (dt * o.inv[0]));
+            if (s2 >= 0.5f && ((float) o.count[1] + p0) * o.inv[1] < 0.5f)
+                edges.add (-2.0f * level[2], (s2 - 0.5f) / (dt * o.inv[1]));
+            subs = (s1 < 0.5f ? level[1] : -level[1]) + (s2 < 0.5f ? level[2] : -level[2]);
+        }
+        if (p0 < w0 && p1 >= w1)
+            edges.add (-2.0f * level[0], (p1 - w1) / ((p1 - w1) - (p0 - w0)));
+        return subs + (p1 < w1 ? level[0] : -level[0]);
+    }
+    const float oldInv = o.inv[0];
+#endif
     const bool subSquare = wave == 0;
     float out = 0.0f, saw1 = 0.0f;
     for (int k = 0; k < 2; ++k)
@@ -272,21 +325,21 @@ struct Vco
                 {
                     const float wasLevel = (end <= 0.5f) ? 1.0f : -1.0f, isLevel = start < 0.5f ? 1.0f : -1.0f;
                     if (s0 < 0.5f && end > 0.5f)
-                        blep (-2.0f * L, (end - 0.5f) / (dt * inv) + ago, before, now);
+                        edges.add (-2.0f * L, (end - 0.5f) / (dt * inv) + ago);
                     if (isLevel != wasLevel)
-                        blep ((isLevel - wasLevel) * L, ago, before, now);
+                        edges.add ((isLevel - wasLevel) * L, ago);
                     if (start < 0.5f && s1 >= 0.5f)
-                        blep (-2.0f * L, (s1 - 0.5f) / (dt * inv2), before, now);
+                        edges.add (-2.0f * L, (s1 - 0.5f) / (dt * inv2));
                 }
                 else if (start != end)
-                    blep (2.0f * (start - end) * L, ago, before, now);
+                    edges.add (2.0f * (start - end) * L, ago);
             }
         }
         else
         {
             s1 = ((float) o.count[k] + p1) * inv;
             if (L != 0.0f && subSquare && s0 < 0.5f && s1 >= 0.5f)
-                blep (-2.0f * L, (s1 - 0.5f) / (dt * inv), before, now);
+                edges.add (-2.0f * L, (s1 - 0.5f) / (dt * inv));
         }
         if (k == 0)
             saw1 = 2.0f * s1 - 1.0f;
@@ -303,7 +356,7 @@ struct Vco
         if (wave == 2)
         {
             if (wrapped)
-                blep (-2.0f * L, ago, before, now);
+                edges.add (-2.0f * L, ago);
             out += L * (2.0f * p1 - 1.0f);
         }
         else
@@ -312,14 +365,30 @@ struct Vco
             {
                 // Low by the cycle's end (the width is at most 95 %), high again from its start: the fall before the
                 // wrap if the last sample was still high, the rise at it, a fall after it if the new width is passed.
+#ifdef NECRONOMICON_SP16
+                // The PWM width rises with SUB 1 on each side of the wrap. Use
+                // the old divisor before the wrap and the new one after it.
                 if (p0 < w0)
-                    blep (-2.0f * L, (p0 + dt - w0) / dt, before, now);
-                blep (2.0f * L, ago, before, now);
+                {
+                    const float speed = wave == 1 ? 1.0f - 2.0f * pwmDepth * oldInv : 1.0f;
+                    edges.add (-2.0f * L, clampf (1.0f - (w0 - p0) / (dt * speed), ago, 1.0f));
+                }
+                edges.add (2.0f * L, ago);
                 if (p1 >= w1)
-                    blep (-2.0f * L, (p1 - w1) / dt, before, now);
+                {
+                    const float speed = wave == 1 ? 1.0f - 2.0f * pwmDepth * o.inv[0] : 1.0f;
+                    edges.add (-2.0f * L, clampf ((p1 - w1) / (dt * speed), 0.0f, ago));
+                }
+#else
+                if (p0 < w0)
+                    edges.add (-2.0f * L, (p0 + dt - w0) / dt);
+                edges.add (2.0f * L, ago);
+                if (p1 >= w1)
+                    edges.add (-2.0f * L, (p1 - w1) / dt);
+#endif
             }
             else if (p0 < w0 && p1 >= w1)
-                blep (-2.0f * L, (p1 - w1) / ((p1 - w1) - (p0 - w0)), before, now);
+                edges.add (-2.0f * L, (p1 - w1) / ((p1 - w1) - (p0 - w0)));
             out += L * (p1 < w1 ? 1.0f : -1.0f);
         }
     }
@@ -351,6 +420,67 @@ struct Ladder
     }
 };
 
+// --- Output decimator -------------------------------------------------------------------------------------------
+#ifdef NECRONOMICON_SP16
+// A 45-tap low pass at twice the host rate. The transition starts below Nyquist so the
+// loudest upper partials of the saturated voice do not fold back into the top octave.
+// The 22-sample delay plus two samples for the oscillator edges preserves the original
+// 24 inner samples of delay. Three leading zeros align the window for four-wide reads.
+struct Decimator
+{
+    static constexpr int length = 48;
+    // k = -22..22. For s(k) = sin(0.45 pi k) / (pi k), s(0) = 0.45, window
+    // s(k) + (2s(k) - s(k-1) - s(k+1))/12 with Kaiser beta 6, radius 23.
+    // This offsets the extra sinc^2 roll-off of the cubic edges to second order.
+    // Normalize the sum to one. The ratios are fixed at every host sample rate.
+    alignas (16) static constexpr float coeff[length] = {
+         0.000000000e+00f,  0.000000000e+00f,  0.000000000e+00f, -1.430129686e-04f,
+        -8.031150608e-04f, -9.248364280e-06f,  1.871927455e-03f,  8.549770273e-04f,
+        -3.299332831e-03f, -2.971295761e-03f,  4.596875462e-03f,  6.915484571e-03f,
+        -4.801056882e-03f, -1.300766229e-02f,  2.439207322e-03f,  2.111329172e-02f,
+         4.502332207e-03f, -3.049581602e-02f, -1.890853062e-02f,  3.974628662e-02f,
+         4.634682996e-02f, -4.639258245e-02f, -1.054119609e-01f,  3.824251401e-02f,
+         3.233971061e-01f,  4.724335634e-01f,  3.233971061e-01f,  3.824251401e-02f,
+        -1.054119609e-01f, -4.639258245e-02f,  4.634682996e-02f,  3.974628662e-02f,
+        -1.890853062e-02f, -3.049581602e-02f,  4.502332207e-03f,  2.111329172e-02f,
+         2.439207322e-03f, -1.300766229e-02f, -4.801056882e-03f,  6.915484571e-03f,
+         4.596875462e-03f, -2.971295761e-03f, -3.299332831e-03f,  8.549770273e-04f,
+         1.871927455e-03f, -9.248364280e-06f, -8.031150608e-04f, -1.430129686e-04f
+    };
+    float history[2 * length] {};
+    int at = 0, quiet = 0;
+
+    void design() { clear(); }
+    void clear()
+    {
+        std::memset (history, 0, sizeof (history));
+        at = quiet = 0;
+    }
+
+    bool silent() const { return quiet >= length / 2; }
+
+    float push (float a, float b)
+    {
+        history[at] = history[at + length] = a;
+        history[at + 1] = history[at + length + 1] = b;
+        const float* w = history + at + 2;
+        at = at + 2 == length ? 0 : at + 2;
+        quiet = (a == 0.0f && b == 0.0f) ? std::min (quiet + 1, length / 2) : 0;
+#if defined(__arm__) && defined(__ARM_NEON)
+        float32x4_t sum = vmulq_f32 (vld1q_f32 (w), vld1q_f32 (coeff));
+        for (int i = 4; i < length; i += 4)
+            sum = vmlaq_f32 (sum, vld1q_f32 (w + i), vld1q_f32 (coeff + i));
+        const auto pair = vadd_f32 (vget_low_f32 (sum), vget_high_f32 (sum));
+        return vget_lane_f32 (pair, 0) + vget_lane_f32 (pair, 1);
+#else
+        float sum[4] {};
+        for (int i = 0; i < length; ++i)
+            sum[i % 4] += w[i] * coeff[i];
+        return (sum[0] + sum[2]) + (sum[1] + sum[3]);
+#endif
+    }
+};
+#else
 // --- Half-band decimator ------------------------------------------------------------------------------------------
 // From twice the host's rate to its rate: a 47-tap Kaiser-windowed half-band FIR. Its even taps are zero but the
 // centre, so a frame costs 12 multiplies: flat to about 19 kHz at 48 kHz, about 80 dB down from 29 kHz.
@@ -410,6 +540,7 @@ struct Decimator
         return sum + 0.5f * centre;
     }
 };
+#endif
 
 // --- Engine -------------------------------------------------------------------------------------------------------
 // A clock less than this many frames away is due now. CLAP gives the song's place in steps of 2^-31 beats, which
@@ -447,6 +578,9 @@ public:
         filter = Ladder {};
         decimator.clear();
         mixHeld = 0.0f;
+#ifdef NECRONOMICON_SP16
+        mixPast = mixFuture = 0.0f;
+#endif
         dtFrom[0] = dtFrom[1] = gainFrom = std::nanf (""); // nothing worked out yet (and the rate may have changed)
         egFrom[0] = egFrom[1] = egFrom[2] = egFrom[3] = std::nanf ("");
         tick = 0;
@@ -747,6 +881,9 @@ public:
         filter = Ladder {};
         decimator.clear();
         mixHeld = 0.0f;
+#ifdef NECRONOMICON_SP16
+        mixPast = mixFuture = 0.0f;
+#endif
     }
 
     // A single snapshot for the screen. Both sequencers may advance on the same clock.
@@ -1199,8 +1336,13 @@ private:
 #else
                 const float a = voice(), b = voice();
 #endif
-                // A soft ceiling, so a hot patch rounds off instead of clipping.
+#ifdef NECRONOMICON_SP16
+                // Round hot peaks at twice the host rate, then filter out the new
+                // harmonics. Keep the same ceiling even if the FIR overshoots.
+                y = clampf (decimator.push (tanhFast (a), tanhFast (b)), -1.0f, 1.0f) * 0.98f;
+#else
                 y = tanhFast (decimator.push (a, b)) * 0.98f;
+#endif
             }
             left[i] = y;
             if (right)
@@ -1225,17 +1367,24 @@ private:
             return 0.0f;
         const float eVca = vcaEg.next();
 #if !(defined(__arm__) && defined(NECRONOMICON_SP16))
-        // The two VCOs and their subs, summed at their levels; the sum runs a sample behind, finished by the edges'
+        // The two VCOs and their subs, summed at their levels; the sum is finished by the edges'
         // corrections. A VCO's increment, and the filter's gain below, are worked out again only when what they come
         // from moves (the pitch eases only every 8 frames; the cutoff stands still while the VCF EG rests or holds).
         for (int n = 0; n < 2; ++n)
             if (smooth[pitch1 + n] != dtFrom[n])
                 dtFrom[n] = smooth[pitch1 + n], dt[n] = clampf (exp2Fast (dtFrom[n]) * invInner, 1.0e-6f, maxDt);
 #endif
-        float before = 0.0f, now = 0.0f;
-        const float sum = stepVco (vco[0], wave[0], dt[0], &smooth[level1], before, now) + stepVco (vco[1], wave[1], dt[1], &smooth[level2], before, now);
-        const float out = mixHeld + before;
-        mixHeld = sum + now;
+        Edges edges;
+        const float sum = stepVco (vco[0], wave[0], dt[0], &smooth[level1], edges) + stepVco (vco[1], wave[1], dt[1], &smooth[level2], edges);
+#ifdef NECRONOMICON_SP16
+        const float out = mixPast + edges.past;
+        mixPast = mixHeld + edges.before;
+        mixHeld = sum + (edges.now + mixFuture);
+        mixFuture = edges.future;
+#else
+        const float out = mixHeld + edges.before;
+        mixHeld = sum + edges.now;
+#endif
         // The mixer: six levels into one stage that overdrives when they are all up.
         const float mix = tanhFast (0.75f * out);
         // The ladder, its cutoff moved by the VCF EG.
@@ -1243,7 +1392,7 @@ private:
         if (octaves != gainFrom)
             gainFrom = octaves, G = onePoleGain (clampf ((float) M_PI * exp2Fast (octaves) * invInner, 0.0005f, 1.2f));
         const float y = filter.process (mix, G, smooth[res]);
-        // The VCA (its EG) and Volume; the soft ceiling follows the decimator.
+        // The VCA (its EG) and Volume.
         return y * eVca * smooth[gain] * 1.6f;
     }
 
@@ -1254,6 +1403,9 @@ private:
     float knob[ParamId::count] {};
     float target[smoothed] {}, smooth[smoothed] {};
     float mixHeld = 0.0f, transpose = 0.0f;
+#ifdef NECRONOMICON_SP16
+    float mixPast = 0.0f, mixFuture = 0.0f;
+#endif
     float dt[2] {}, dtFrom[2] {}, G = 0.0f, gainFrom = 0.0f; // the VCOs' increments and the filter's gain, and what they came from
     float egRate[4] {}, egFrom[4] {}; // the EGs' rates (VCF attack/decay, VCA attack/decay), and their exact knobs
     int wave[2] {};
