@@ -809,7 +809,7 @@ bool testLoadDropsTransposition (const clap_plugin_entry_t* entry)
             }
         return periods > 0 ? periods * 48000.0 / (last - first) : 0.0;
     };
-    auto near = [] (double got, double want) { return std::fabs (got / want - 1.0) < 0.01; };
+    auto pitchNear = [] (double got, double want) { return std::fabs (got / want - 1.0) < 0.01; };
     auto set = [] (RetryInstance& a, std::initializer_list<std::pair<const char*, double>> values) {
         ParamIn in;
         RetryOut out;
@@ -854,17 +854,17 @@ bool testLoadDropsTransposition (const clap_plugin_entry_t* entry)
             RetryInstance a (entry);
             if (!retryCheck (a.ok(), "load after a note: plug-in")) return false;
             patch (a, "Hold", 0.5);
-            ok &= retryCheck (near (pitch (a), c5), "load after a note: the patch's pitch before", release.name);
+            ok &= retryCheck (pitchNear (pitch (a), c5), "load after a note: the patch's pitch before", release.name);
             play (a, 1280, &on);
             play (a, 1280, &other); // another key let go is not it
             if (under) ok &= reload (a);
-            ok &= retryCheck (near (pitch (a), c5 / 4.0), "a held note keeps its pitch:", release.name);
+            ok &= retryCheck (pitchNear (pitch (a), c5 / 4.0), "a held note keeps its pitch:", release.name);
             play (a, 1280, &release.event);
-            ok &= retryCheck (near (pitch (a), under ? c5 : c5 / 4.0), under ? "let go after a load, the drone is the patch's:" : "let go, the pitch stays:", release.name);
+            ok &= retryCheck (pitchNear (pitch (a), under ? c5 : c5 / 4.0), under ? "let go after a load, the drone is the patch's:" : "let go, the pitch stays:", release.name);
             ok &= reload (a);
-            ok &= retryCheck (near (pitch (a), c5), "a load after a note plays as saved:", release.name);
+            ok &= retryCheck (pitchNear (pitch (a), c5), "a load after a note plays as saved:", release.name);
             play (a, 1280, &on48);
-            ok &= retryCheck (near (pitch (a), c5 / 2.0), "the keys play on from there:", release.name);
+            ok &= retryCheck (pitchNear (pitch (a), c5 / 2.0), "the keys play on from there:", release.name);
         }
     // On the envelope: loaded under the held note, which rings out as it was.
     enum class Then { trigger, hold, step };
@@ -886,7 +886,7 @@ bool testLoadDropsTransposition (const clap_plugin_entry_t* entry)
                 if (next.then == Then::trigger) set (a, { { "Trigger", 1.0 } });
                 if (next.then == Then::hold) set (a, { { "EG", choice (a, "EG", "Hold") } });
                 const double got = hz (play (a, 128 * 40, nullptr, next.then == Then::step), 1000);
-                ok &= retryCheck (near (got, loaded ? c5 : c5 / 4.0), loaded ? "after a note loaded under, as loaded:" : "after a note, at its pitch:", next.name);
+                ok &= retryCheck (pitchNear (got, loaded ? c5 : c5 / 4.0), loaded ? "after a note loaded under, as loaded:" : "after a note, at its pitch:", next.name);
             }
             ok &= retryCheck (rung[0] == rung[1], "a note loaded under rings out as it was, before", next.name);
         }
