@@ -293,12 +293,13 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.7` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+Version `0.3.3-sp16.8` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
 interfaces from `7e9603d`. It keeps the CLAP id, existing parameter ids, preset keys and state format.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
 
 **After Hours.** The SP-16 edition includes twelve patterns alongside the six original patches.
-Version 0.3.3-sp16.7 keeps 5 Underpass, 3x4 Kiln and 3x5 Vault and replaces the other nine.
+Nine patterns use the Detail voicing. Bell Foundry, 5 Underpass and 3x4 Kiln keep their original
+tone. The Detail patches adjust the filter sweep and oscillator balance without changing the rhythm.
 Try Undertow between the kicks at 135 BPM, Dub Chapel for four-note chords made from pairs of
 subharmonics, or Cross Current for four wheels in two XOR pairs. Bell Foundry and 5 Switchback
 sequence a divider over a fixed oscillator. On 4x9 Wake the second row moves two dividers at once.
@@ -368,7 +369,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.7-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.8-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -378,7 +379,7 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
   with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
   `tests/fingerprint-sp16.txt`. The SP-16 suite has 62 sound references. Nine factory renders change
-  with this revision. The other 53 references still match 0.3.3-sp16.6. The host also checks
+  with this revision. The other 53 references still match 0.3.3-sp16.7. The host also checks
   the relative level of repeated notes, zero depth, manual triggers, block size and older states. The MPC fingerprints are unchanged.
 - At 44.1 kHz with the filter open, `tests/unit.cpp` checks a held 3,172 Hz square, pulse and saw.
   The seventh harmonic lands just above Nyquist. Energy outside the harmonics must stay at least
@@ -433,7 +434,7 @@ hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
-These measurements cover audio processing in 0.3.3-sp16.7. They exclude drawing the interface.
+These measurements cover audio processing in 0.3.3-sp16.8. They exclude drawing the interface.
 
 Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
 `tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`

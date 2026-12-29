@@ -6,7 +6,8 @@ generators, counting the host's clock, move the sequencers.
 
 ![A ripple on R1 and a bright upper jewel show the pulse to Seq 1](rhythm.png)
 
-Version 0.3.3-sp16.7 brings nine new After Hours sounds alongside 5 Underpass, 3x4 Kiln and 3x5 Vault.
+In 0.3.3-sp16.8, nine After Hours sounds use the Detail voicing. Bell Foundry, 5 Underpass and
+3x4 Kiln keep their original tone. Select the sound from **FACTORY** to hear the new balance.
 The six original factory patches and existing projects keep their sound.
 This revision still needs a hands-on check on the SP-16.
 
