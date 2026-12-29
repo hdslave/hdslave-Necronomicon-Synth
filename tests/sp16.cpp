@@ -328,6 +328,56 @@ void testPages()
     std::printf ("%u pages cover all %u parameters; the selector, tabs, banks and the older API's knobs follow them.\n", count, paramCount);
 }
 
+// Check the glass independently of the encoder list. All active targets are disjoint and every
+// bank has the same physical K1-K6 centres. Exercise a few landmarks by actual panel coordinates.
+void testPanelLayout()
+{
+    Host h;
+    h.screen->on_open (h.p, L::width, L::height);
+    for (int page = 0; page < L::pageCount; ++page)
+    {
+        const auto zones = zonesOf (page);
+        CHECK (zones.size() <= L::maxZones);
+        for (size_t i = 0; i < zones.size(); ++i)
+        {
+            const auto& z = zones[i];
+            CHECK (z.r.x >= 0 && z.r.x + z.r.w <= L::width && z.r.y >= 0 && z.r.y + z.r.h <= L::height);
+            CHECK (z.r.w >= 52 && z.r.h >= 27);
+            for (size_t j = 0; j < i; ++j) CHECK (z.r.meet (zones[j].r).empty());
+            if (z.kind == L::ZoneKind::param && z.index >= 0)
+            {
+                CHECK (z.r.contains (65 + 130 * z.index, 257));
+                CHECK (L::Canvas::measure (L::shortNames[z.id], L::Control) <= 94);
+                for (bool on : { false, true }) CHECK (L::Canvas::measure (L::purpose (z.id, on), L::Control) <= 242);
+            }
+        }
+        h.go (page);
+        // Simulate another page winning on the host. Tapping the same bank must bind it again.
+        suggested = CLAP_INVALID_ID;
+        if (page < 9) CHECK (h.tap (56 + page % 3 * 112, 237) && h.page() == page);
+        else CHECK (h.tap (559 + (page - 9) * 87, 20) && h.page() == page);
+        CHECK (h.tap (728, 237) && h.page() == page); // Trigger does not change banks.
+        h.block();
+    }
+    h.go (0);
+    const auto sent = h.get (I::rhythm3Seq2);
+    CHECK (h.tap (280, 205) && h.page() == 1 && h.get (I::rhythm3Seq2) != sent);
+    CHECK (h.tap (579, 87) && h.page() == 3); // tapping a pitch opens its sequencer
+    const auto was = h.get (I::seq2Sub2);
+    CHECK (h.tap (741, 147) && h.page() == 5 && h.get (I::seq2Sub2) != was);
+    CHECK (h.tap (510, 175) && h.page() == 4);
+    CHECK (h.tap (477, 20) && h.page() == 8); // recalls Tune from the bank check
+    CHECK (h.tap (510, 57) && h.page() == 6);
+    CHECK (h.tap (710, 139) && h.page() == 8); // second oscillator's wave goes to Tune
+    CHECK (h.tap (559, 20) && h.page() == 9);
+    CHECK (h.tap (638, 110) && h.page() == 9); // level edits stay in Mix
+    CHECK (h.tap (646, 20) && h.page() == 10);
+    CHECK (h.tap (738, 20) && h.page() == 11);
+    CHECK (h.tap (646, 20) && h.page() == 10);
+    CHECK (h.tap (309, 102) && h.page() == 1);
+    h.screen->on_close (h.p);
+}
+
 // One four-way stroke on a control: the value moves during the drag the right way and stays; exactly that parameter
 // changes, in one gesture, and the state is marked dirty once.
 void strokes (Host& h, const L::Zone& z, int page)
@@ -691,7 +741,7 @@ void testPainting()
     CHECK (h.screen->render (h.p, &paint.surface.s, true, &full, 1) == 1);
     paint.shown.pixels = paint.surface.pixels;
     uint32_t now = 1000;
-    // Playing: every ask is for a picture that changed; the clock's flare runs out on the timer.
+    // Playing: every ask is for a picture that changed; the timer tracks the fractional clock.
     int asked = 0, unchanged = 0;
     for (int i = 0; i < 1400; ++i)
     {
@@ -731,9 +781,12 @@ void testPainting()
     {
         CHECK (h.screen->selector_turn (h.p, 1));
         CHECK (paint.frame (now += 40) > 0);
-        for (const auto& z : zonesOf (h.page()))
+        const int current = h.page();
+        for (const auto& z : zonesOf (current))
         {
             if (z.kind != L::ZoneKind::param) continue;
+            // A direct edit selects its own bank. Return to the bank under test before every stroke.
+            h.go (current);
             int x, y;
             center (z, x, y);
             CHECK (h.down (x, y));
@@ -741,9 +794,57 @@ void testPainting()
             CHECK (h.move (x, y - 30));
             paint.frame (now += 5);
             CHECK (h.up (x, y - 30));
+            h.block(); // deliver each gesture before selecting another bank
             paint.frame (now += 5);
         }
+        h.go (current);
+        paint.frame (now += 5);
     }
+    // The rhythm view no longer repaints for hidden oscillator and filter parameters.
+    h.go (0);
+    paint.frame (now += 40);
+    before = paints;
+    h.set (I::vcfDecay, .3125);
+    h.block();
+    CHECK (paints == before);
+    h.set (I::vco1Freq, .8125);
+    h.block();
+    CHECK (paints == before);
+    h.go (6);
+    CHECK (paint.frame (now += 40) > 0);
+    before = paints;
+    h.set (I::vco1Freq, .75);
+    h.block();
+    CHECK (paints > before && paint.frame (now += 40) > 0);
+    h.go (10);
+    CHECK (paint.frame (now += 40) > 0);
+    before = paints;
+    h.set (I::vcfDecay, .8125);
+    h.block();
+    CHECK (paints > before && paint.frame (now += 40) > 0);
+    h.go (0);
+    paint.frame (now += 40);
+    // A single host change highlights both the encoder and its on-panel target for 1.44 seconds.
+    // The steady interval asks for no repaints. When it expires only that pair and its explanation are dirty.
+    h.go (6);
+    paint.frame (now += 80);
+    h.set (I::vcfDecay, .42); // hidden automation must not suppress a turn of the visible knob
+    h.set (I::vco1Freq, .25);
+    h.block();
+    CHECK (paint.frame (now += 40) == 3);
+    const auto strip = L::regionRect (L::rCard);
+    const auto pitch = L::vcoRect (0, 0, false);
+    CHECK (paint.surface.at (strip.x + 1, strip.y + 1) == L::ink::paper);
+    CHECK (paint.surface.at (pitch.x + 2, pitch.y) == L::ink::paper);
+    before = paints;
+    for (int i = 0; i < 44; ++i) h.timer->on_timer (h.p, 42);
+    CHECK (paints == before);
+    h.timer->on_timer (h.p, 42);
+    CHECK (paints > before && paint.frame (now += 1440) == 3);
+    CHECK (paint.surface.at (strip.x + 1, strip.y + 1) != L::ink::paper);
+    CHECK (paint.surface.at (pitch.x + 2, pitch.y) != L::ink::paper);
+    h.go (0);
+    paint.frame (now += 40);
     // Several inputs between two frames: the selector goes round backwards a detent at a time, back to the page
     // shown. Each tab now remembers its first page instead of its last, and the frame shows the dots moved.
     const int shownPage = h.page();
@@ -753,7 +854,7 @@ void testPainting()
     CHECK (paint.frame (now += 40) > 0);
     h.screen->on_close (h.p);
 
-    // A host without timers: no flare, and still every ask is for a changed picture.
+    // Without timers a clock still draws a new position and any accepted hit.
     offerTimers = false;
     {
         Host k;
@@ -809,6 +910,327 @@ void testCanvasSizes()
     std::puts ("A 390 x 143 canvas and the older 780 x 285 API paint inside their canvas.");
 }
 
+// At 120 BPM with a 1/8 clock, R1 /4 should pass one leg through twelve every
+// 44100 samples. Check the first sequencer and the glass on the same frame.
+void testRotation()
+{
+    Host h;
+    h.screen->on_open (h.p, 780, 285);
+    h.set (I::clockDiv, 3);
+    h.set (I::rhythm1, 4);
+    h.set (I::rhythm1Seq1, 1);
+    for (int g = 1; g < 4; ++g) h.set (L::rhythmId (g, 1), 0);
+    h.playing = true;
+    Surface s;
+    sixteen_screen_rect_t rect {};
+    auto render = [&] {
+        h.timer->on_timer (h.p, 42);
+        CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1 && s.clean());
+    };
+    render();
+    Surface start = s;
+    int cursor = 0;
+    for (int frame = 1; frame <= 32; ++frame)
+    {
+        const Surface last = s;
+        // Include the sample that fires the pulse. Even frames fall on the clock, odd ones between clocks.
+        const int end = 11025 * frame / 2 + 1;
+        const int before = paints;
+        while (cursor < end)
+        {
+            const int count = std::min (64, end - cursor);
+            h.block (count);
+            cursor += count;
+        }
+        render();
+        CHECK (paints > before);
+        for (int k = 0; k < 4; ++k)
+        {
+            const auto r = L::stepRect (0, k);
+            const bool lit = s.at (r.x + 12, r.y + r.h - 7) == L::ink::lane[0];
+            CHECK (lit == (k == (frame / 8) % 4));
+        }
+        int changed = 0, mismatch = 0;
+        for (int j = 0; j < 72; ++j)
+            for (int i = 0; i < 72; ++i)
+            {
+                if ((2 * i - 71)*(2 * i - 71) + (2 * j - 71)*(2 * j - 71) > 68 * 68) continue;
+                const auto pixel = s.at (20 + i, 56 + j);
+                changed += pixel != last.at (20 + i, 56 + j);
+                // The ripple begins above the hub at the crossing. The lower half stays a rigid rotation.
+                if (frame % 8 != 0 || j < 36) continue;
+                int x = i, y = j;
+                for (int q = 0; q < frame / 8; ++q)
+                {
+                    const int left = x;
+                    x = y;
+                    y = 71 - left;
+                }
+                mismatch += pixel != start.at (20 + x, 56 + y);
+            }
+        CHECK (changed > 1500);
+        CHECK (mismatch == 0);
+    }
+    h.block (64);
+    render();
+    h.playing = false;
+    const int lit = paints;
+    h.block();
+    CHECK (paints > lit);
+    render(); // one final frame extinguishes the hit on Stop
+    const int before = paints;
+    for (int i = 0; i < 10; ++i) h.block(), h.timer->on_timer (h.p, 42);
+    CHECK (paints == before);
+    h.screen->on_close (h.p);
+}
+
+// Jump to a quarter revolution for every division, including fractional clocks on odd wheels.
+// The lens must match its initial image rotated clockwise, regardless of the display cadence.
+void testWheelDivisions()
+{
+    Host h;
+    h.screen->on_open (h.p, 780, 285);
+    h.set (I::clockDiv, 3);
+    // Keep the thermal ink but cancel the hits so the entire glass can be compared.
+    h.set (I::rhythmLogic, 1);
+    h.set (I::rhythm1Seq1, 1);
+    h.set (I::rhythm2Seq1, 1);
+    h.set (I::rhythm1Seq2, 0);
+    h.playing = true;
+    Surface top, quarter;
+    auto at = [&] (Surface& s, double beats) {
+        h.beats = beats;
+        h.block (1);
+        sixteen_screen_rect_t rect {};
+        CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1 && s.clean());
+    };
+    for (int d = 1; d <= 16; ++d)
+    {
+        h.set (I::rhythm1, d);
+        h.set (I::rhythm2, d);
+        at (top, 0);
+        at (quarter, 0.5 * d * d / 4);
+        int different = 0;
+        for (int j = 0; j < 72; ++j)
+            for (int i = 0; i < 72; ++i)
+                if ((2 * i - 71) * (2 * i - 71) + (2 * j - 71) * (2 * j - 71) <= 68 * 68)
+                    different += quarter.at (20 + i, 56 + j) != top.at (20 + j, 56 + 71 - i);
+        CHECK (different == 0);
+    }
+    h.screen->on_close (h.p);
+}
+
+// Compare only the glass. The first two wheels share an XOR route to cancel their ripples.
+void testWheelTransport()
+{
+    Host h;
+    h.screen->on_open (h.p, 780, 285);
+    h.set (I::rhythm1, 5);
+    h.set (I::rhythm2, 5);
+    h.set (I::rhythm2Seq1, 1);
+    h.set (I::rhythmLogic, 1);
+    Surface s;
+    auto glass = [&] {
+        sixteen_screen_rect_t rect {};
+        REQUIRE (h.screen->render (h.p, &s.s, true, &rect, 1) == 1);
+        std::vector<uint32_t> result;
+        for (int y = -23; y <= 23; ++y)
+            for (int x = -23; x <= 23; ++x) result.push_back (s.at (56 + x, 92 + y));
+        return result;
+    };
+    const auto start = glass();
+    h.playing = true;
+    h.beats = .125;
+    h.block (1);
+    const auto partial = glass();
+    CHECK (start != partial);
+    h.playing = false;
+    h.block();
+    CHECK (partial == glass());
+    h.screen->on_close (h.p);
+    h.block();
+    h.screen->on_open (h.p, 780, 285);
+    CHECK (partial == glass());
+    h.playing = true;
+    h.beats = .125;
+    h.block (1);
+    h.playing = false;
+    h.block();
+    h.set (I::reset, 1);
+    CHECK (start == glass());
+    auto playAt = [&] (int div, bool run) {
+        h.p->reset (h.p);
+        h.set (I::clockDiv, div);
+        h.set (I::run, run);
+        h.playing = true;
+        h.beats = 2.125;
+        h.block (1);
+    };
+    playAt (5, true);
+    h.block (1);
+    const auto reference = glass();
+    playAt (3, true);
+    h.set (I::clockDiv, 5);
+    h.block (1);
+    CHECK (glass() == reference);
+    playAt (5, false);
+    h.set (I::run, 1);
+    h.block (1);
+    CHECK (glass() == reference);
+    h.screen->on_close (h.p);
+}
+
+// At clock zero, R1 and R2 both feed Seq 1. Only R3 feeds Seq 2. R4 is disconnected.
+// Test the actual rendered leg, socket and lower glass against the same stopped position.
+void testPulseRipple()
+{
+    for (int exclusive : { 0, 1 })
+    {
+        Host h;
+        h.screen->on_open (h.p, 780, 285);
+        h.set (I::clockDiv, 3);
+        h.set (I::rhythmLogic, exclusive);
+        for (int g = 0; g < 4; ++g)
+        {
+            h.set (L::rhythmId (g, 0), 4);
+            h.set (L::rhythmId (g, 1), g < 2);
+            h.set (L::rhythmId (g, 2), g == 2);
+        }
+        h.block();
+        Surface off, hit, stop;
+        sixteen_screen_rect_t rect {};
+        auto paint = [&] (Surface& s) {
+            CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1 && s.clean());
+        };
+        paint (off);
+        h.playing = true;
+        h.block (1);
+        paint (hit);
+        if (! exclusive)
+        {
+            // Matching legs keep their own colours even when they drive different rows.
+            for (int j = -10; j <= 10; ++j)
+                for (int i = -10; i <= 10; ++i)
+                    CHECK (hit.at (56 + i, 71 + j) == hit.at (280 + i, 71 + j));
+        }
+        else
+        {
+            // R1 and R3 have identical moving glass, but XOR suppresses R1.
+            // Sample a beat at 32 fps. The wave should travel beyond the jewel's
+            // trigger tick, reach both sides and the bottom rim, then leave cleanly.
+            Surface wave;
+            int cursor = 1, previous = -1;
+            bool left = false, right = false, bottom = false;
+            for (int frame = 0; frame <= 16; ++frame)
+            {
+                const int end = (frame * 22050 + 15) / 16 + 1; // include the first sample on or after the frame
+                while (cursor < end)
+                {
+                    const int count = std::min (64, end - cursor);
+                    h.block (count);
+                    cursor += count;
+                }
+                paint (wave);
+                int front = -1, peak = 0;
+                if (frame >= 8) CHECK (wave.at (280, 205) == off.at (280, 205));
+                for (int j = -36; j < 36; ++j)
+                    for (int i = -36; i < 36; ++i)
+                    {
+                        // The two engraved frames differ outside the circular aperture.
+                        if ((2*i+1)*(2*i+1) + (2*j+1)*(2*j+1) > 72*72) continue;
+                        const auto a = wave.at (56 + i, 92 + j), b = wave.at (280 + i, 92 + j);
+                        if (a == b) continue;
+                        CHECK (b != 0xffffffff);
+                        left |= i == -36;
+                        right |= i == 35;
+                        bottom |= j == 35;
+                        for (int shift : { 0, 8, 16 })
+                            peak = std::max (peak, std::abs (int (a >> shift & 255) - int (b >> shift & 255)));
+                        front = std::max (front, j + 21);
+                    }
+                // At the hit the crest is 3 px out. Its soft edge reaches about 13 px.
+                if (frame == 0) CHECK (front >= 11 && front <= 12);
+                else if (frame < 9) CHECK (front - previous >= 4 && front - previous <= 6);
+                if (frame < 16) CHECK (peak > 0 && peak <= 124);
+                else CHECK (peak == 0);
+                previous = front;
+            }
+            CHECK (left && right && bottom);
+        }
+        h.playing = false;
+        h.block();
+        paint (stop);
+        for (int g = 0; g < 4; ++g)
+        {
+            const int x = 56 + 112 * g;
+            const bool accepted = g == 2 || (! exclusive && g < 2);
+            CHECK ((hit.at (x + 3, 71) != off.at (x + 3, 71)) == accepted);
+            CHECK (hit.at (x, 71) != 0xffffffff);
+            if (! exclusive) CHECK (off.at (x, 71) == stop.at (x, 71));
+            for (int row = 0; row < 2; ++row)
+            {
+                const int y = L::sendRect (g, row).y + 15;
+                CHECK ((hit.at (x, y) != off.at (x, y)) == (accepted && row == (g == 2)));
+            }
+            if (g == 3) continue; // an idle wheel has a free-running palette
+            int changed = 0, spill = 0;
+            for (int j = -36; j < 36; ++j)
+                for (int i = -36; i < 36; ++i)
+                    if (hit.at (x + i, 92 + j) != off.at (x + i, 92 + j))
+                    {
+                        ++changed;
+                        spill += j >= 0 || (2*i+1)*(2*i+1) + (2*j+1)*(2*j+1) > 72*72;
+                    }
+            CHECK (spill == 0 && (accepted ? changed > 100 : changed == 0));
+        }
+        h.screen->on_close (h.p);
+    }
+}
+
+// At /3 on sixteenths the second hit comes before the first wave leaves.
+// The outgoing band must continue across the far rim without retriggering a jewel.
+void testRippleOverlap()
+{
+    Host h;
+    h.screen->on_open (h.p, 780, 285);
+    h.set (I::clockDiv, 5);
+    h.set (I::rhythmLogic, 1);
+    for (int g = 0; g < 4; ++g)
+    {
+        h.set (L::rhythmId (g, 0), 3);
+        h.set (L::rhythmId (g, 1), g == 0);
+        h.set (L::rhythmId (g, 2), g == 1 || g == 2);
+    }
+    h.playing = true;
+    Surface s;
+    sixteen_screen_rect_t rect {};
+    int cursor = 0;
+    auto show = [&] (int frame) {
+        const int end = (frame * 22050 + 15) / 16 + 1; // include the first sample on or after the frame
+        while (cursor < end)
+        {
+            const int count = std::min (64, end - cursor);
+            h.block (count);
+            cursor += count;
+        }
+        CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1 && s.clean());
+    };
+    auto changed = [&] (int y) { return s.at (56, y) != s.at (168, y); };
+    show (0);
+    CHECK (changed (71) && ! changed (123));
+    show (12); // skip directly to the next crossing as a delayed UI might
+    CHECK (changed (71) && changed (123));
+    show (13);
+    CHECK (changed (127));
+    show (16);
+    CHECK (! changed (127) && changed (95));
+    h.playing = false;
+    h.block();
+    show (16);
+    CHECK (! changed (95) && ! changed (127));
+    h.screen->on_close (h.p);
+}
+
 // The panel captures for the control guide, while a preset plays.
 void captures()
 {
@@ -816,7 +1238,8 @@ void captures()
     h.preset ("polyrhythm-bass");
     h.screen->on_open (h.p, 780, 285);
     h.playing = true;
-    for (int i = 0; i < 1500; ++i) h.block();
+    // Capture R1 at its first solo crossing, then show the other views between hits.
+    for (int i = 0; i < 259; ++i) h.block();
     Surface s;
     sixteen_screen_rect_t rect {};
     auto shot = [&] (int page, const char* name) {
@@ -825,6 +1248,24 @@ void captures()
         CHECK (writePng ((out + "/" + name + ".png").c_str(), s.pixels.data(), 780, 285, s.stride));
     };
     shot (0, "rhythm");
+    // The heat maps must keep both their hot core and cool contour inside the engraved rim.
+    for (int g = 0; g < 3; ++g)
+    {
+        int hot = 0, cool = 0;
+        for (int y = -27; y <= 27; ++y)
+            for (int x = -27; x <= 27; ++x)
+            {
+                if (x * x + y * y > 27 * 27) continue;
+                const auto pixel = s.at (56 + 112 * g + x, 92 + y);
+                const auto red = (pixel >> 16) & 255, blue = pixel & 255;
+                hot += red > 210 && blue < 110;
+                cool += blue > 210 && red < 120;
+            }
+        CHECK (hot > 50 && cool > 50);
+    }
+    CHECK (s.at (56, 71) != 0xffffffff);
+    CHECK ((s.at (56, 175) & 0x00f0f0f0u) == 0x00f0f0f0u); // the routing jewel still flashes
+    for (int i = 259; i < 1500; ++i) h.block();
     shot (2, "clock");
     shot (3, "seq");
     shot (5, "route");
@@ -840,6 +1281,19 @@ void captures()
     CHECK (h.screen->render (h.p, &s.s, true, &rect, 1) == 1);
     CHECK (writePng ((out + "/drag.png").c_str(), s.pixels.data(), 780, 285, s.stride));
     CHECK (h.up (card.x + 70, card.y + 4));
+    h.block();
+    // Clock and pitch extremes, both routing colours on the same wheel, longest value strings.
+    for (int g = 0; g < 4; ++g)
+    {
+        h.set (L::rhythmId (g, 0), g < 2 ? g + 1 : 13 + g);
+        h.set (L::rhythmId (g, 1), 1);
+        h.set (L::rhythmId (g, 2), 1);
+        h.set (L::stepId (0, g), g % 2 ? -1 : 1);
+    }
+    h.set (I::clockDiv, 6);
+    h.set (I::rhythmLogic, 1);
+    h.set (I::seqOct, 2);
+    shot (3, "limits");
     h.screen->on_close (h.p);
 }
 } // namespace
@@ -908,7 +1362,9 @@ void testRegressions()
         h.screen->on_close (h.p);
     }
 
-    // 2a. Inactive SP-16 screen edits apply immediately so activation starts settled, matching a loaded state.
+    // 2a. Activation starts at the saved cutoff even if a drag preceded deactivation
+    // and there was no intervening flush or audio block.
+    for (bool active : { false, true })
     {
         struct Buffer
         {
@@ -927,12 +1383,17 @@ void testRegressions()
                 return int64_t (k);
             } };
         } saved;
-        Host edited (false), loaded (false);
+        Host edited (active), loaded (false);
         edited.screen->on_open (edited.p, 780, 285);
         edited.go (10); // FILTER page, K1 is cutoff (not snapped by clock 0)
         const L::Rect card = L::regionRect (L::rCard);
         CHECK (edited.down (card.x + 70, card.y + 24) && edited.move (card.x + 70, card.y - 40) && edited.up (card.x + 70, card.y - 40));
         edited.screen->on_close (edited.p);
+        if (active)
+        {
+            edited.p->stop_processing (edited.p);
+            edited.p->deactivate (edited.p);
+        }
         CHECK (edited.state->save (edited.p, &saved.out) && loaded.state->load (loaded.p, &saved.in));
         for (Host* x : { &edited, &loaded })
         {
@@ -960,6 +1421,142 @@ void testRegressions()
             for (int i = 0; i < 60; ++i) x->block();
         }
         CHECK (resetHost.left == ref.left && reactHost.left == ref.left);
+    }
+
+    // The last pad on each row lights up without advancing either clock counter.
+    {
+        Host h;
+        h.screen->on_open (h.p, 780, 285);
+        Surface screen;
+        auto lit = [&] (int row, int step) {
+            sixteen_screen_rect_t rect {};
+            REQUIRE (h.screen->render (h.p, &screen.s, true, &rect, 1) == 1);
+            const auto r = L::stepRect (row, step);
+            return screen.at (r.x + 12, r.y + r.h - 7) == L::ink::lane[row];
+        };
+        CHECK (lit (0, 0));
+        const auto a = makeNote (CLAP_EVENT_NOTE_ON, 39, 10), b = makeNote (CLAP_EVENT_NOTE_ON, 42, 20);
+        h.block (64, &a.header);
+        h.block (64, &b.header);
+        CHECK (lit (0, 3) && lit (1, 2));
+        auto later = makeNote (CLAP_EVENT_NOTE_ON, 39, 30);
+        later.channel = 1;
+        h.block (64, &later.header);
+        auto release = makeNote (CLAP_EVENT_NOTE_OFF, 39, 10);
+        h.block (64, &release.header);
+        CHECK (lit (0, 3) && lit (1, 2)); // superseded pad
+        release.note_id = 30;
+        h.block (64, &release.header);
+        CHECK (lit (0, 3) && lit (1, 2)); // wrong channel
+        release.channel = 1;
+        h.block (64, &release.header);
+        CHECK (lit (0, 0) && lit (1, 2));
+        auto stop = makeNote (CLAP_EVENT_NOTE_OFF, -1, -1);
+        stop.channel = stop.port_index = -1;
+        h.block (64, &stop.header);
+        CHECK (lit (0, 0) && lit (1, 0));
+        h.block (64, &a.header);
+        h.block (64, &b.header);
+        stop.header.type = CLAP_EVENT_NOTE_CHOKE;
+        CHECK (h.block (64, &stop.header) == 0);
+        CHECK (lit (0, 0) && lit (1, 0));
+        h.block (64, &a.header);
+        h.set (I::next, 1);
+        CHECK (lit (0, 1) && lit (1, 1));
+        h.screen->on_close (h.p);
+    }
+
+    // A release on one channel must leave the other channel's copy of the key sounding.
+    for (int key : { 60, -1 })
+    {
+        Host h;
+        h.set (I::run, 0);
+        h.set (I::vcaDecay, .1);
+        auto note = makeNote (CLAP_EVENT_NOTE_ON, 60, -1);
+        h.block (64, &note.header);
+        note.channel = 1;
+        h.block (64, &note.header);
+        auto off = makeNote (CLAP_EVENT_NOTE_OFF, int16_t (key), -1);
+        h.block (64, &off.header);
+        for (int n = 0; n < 440; ++n) h.block();
+        CHECK (h.block() > .01f);
+        off.channel = 1;
+        h.block (64, &off.header);
+        for (int n = 0; n < 440; ++n) h.block();
+        CHECK (h.block() < .0001f);
+    }
+
+    // MIDI note-off and zero-velocity note-on target one channel. The two
+    // Stop controllers with value zero are global (sp16plugins 4.5).
+    for (int cmd : { 0x80, 0x90, 120, 123 })
+    {
+        Host h;
+        h.set (I::run, 0);
+        h.set (I::vcaDecay, .1);
+        clap_event_midi m {};
+        m.header = { sizeof m, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+        m.data[0] = 0x91;
+        m.data[1] = 60;
+        m.data[2] = 100;
+        h.block (64, &m.header);
+        m.data[0] = cmd < 128 ? 0xb0 : uint8_t (cmd);
+        m.data[1] = cmd < 128 ? uint8_t (cmd) : 60;
+        m.data[2] = cmd < 128 ? 1 : 0;
+        h.block (64, &m.header);
+        for (int n = 0; n < 440; ++n) h.block();
+        CHECK (h.block() > .01f);
+        if (cmd < 128) m.data[2] = 0; // Stop releases even the other channel.
+        else m.data[0] |= 1;
+        if (cmd == 120) CHECK (h.block (64, &m.header) == 0);
+        else h.block (64, &m.header);
+        for (int n = 0; n < 440; ++n) h.block();
+        CHECK (h.block() < .0001f);
+    }
+
+    // After the top note is released the older key owns the final decay.
+    {
+        Host h;
+        h.set (I::run, 0);
+        h.set (I::vcaDecay, .8);
+        for (int id : { 1, 2, -2, -1 })
+        {
+            const auto n = makeNote (id > 0 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, 60, std::abs (id));
+            h.block (64, &n.header);
+        }
+        const auto stale = makeNote (CLAP_EVENT_NOTE_CHOKE, -1, 2), owner = makeNote (CLAP_EVENT_NOTE_CHOKE, -1, 1);
+        CHECK (h.block (64, &stale.header) > .01f);
+        CHECK (h.block (64, &owner.header) == 0);
+    }
+
+    // A delayed choke for an older one-shot must not cut its replacement.
+    {
+        Host h;
+        h.set (I::vcaDecay, .8);
+        const auto on = makeNote (CLAP_EVENT_NOTE_ON, 36, 1), newer = makeNote (CLAP_EVENT_NOTE_ON, 37, 2);
+        const auto old = makeNote (CLAP_EVENT_NOTE_CHOKE, -1, 1), current = makeNote (CLAP_EVENT_NOTE_CHOKE, -1, 2);
+        h.block (64, &on.header);
+        h.block (64, &newer.header);
+        for (int n = 0; n < 8; ++n) h.block();
+        CHECK (h.block (64, &old.header) > .01f);
+        CHECK (h.block (64, &current.header) == 0);
+    }
+
+    // A bank B pad must not retune a subsequent keyboard note or a recalled patch.
+    for (bool load : { false, true })
+    {
+        Host a, b;
+        for (auto* h : { &a, &b })
+        {
+            auto pad = makeNote (CLAP_EVENT_NOTE_ON, h == &a ? 52 : 36, 1);
+            // Send both events at frame zero via a zero-frame process so no oscillator has moved.
+            h->block (0, &pad.header);
+            if (load) CHECK (h->preset ("sub-arp"));
+            else h->set (I::run, 0);
+            auto note = makeNote (CLAP_EVENT_NOTE_ON, load ? 40 : 60, 2);
+            h->block (64, &note.header);
+            for (int i = 0; i < 12; ++i) h->block();
+        }
+        CHECK (a.left == b.left);
     }
 
     // 3. note_id handling in Run: Off (stale note_id doesn't kill overlapping note; key == -1, note_id >= 0 not global).
@@ -1245,6 +1842,7 @@ int main (int argc, char** argv)
     factory = static_cast<const clap_plugin_factory*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
     REQUIRE (factory && std::strstr (factory->get_plugin_descriptor (factory, 0)->version, "-sp16."));
     testPages();
+    testPanelLayout();
     testControls();
     testPresses();
     testInterrupted();
@@ -1254,6 +1852,11 @@ int main (int argc, char** argv)
     testPainting();
     testCanvasSizes();
     testRegressions();
+    testRotation();
+    testWheelDivisions();
+    testWheelTransport();
+    testPulseRipple();
+    testRippleOverlap();
     captures();
     entry->deinit();
     std::printf ("sp16: %d checks, %d failed\n", checks, failures);

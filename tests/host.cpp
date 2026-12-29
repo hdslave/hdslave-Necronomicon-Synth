@@ -1402,6 +1402,8 @@ void testStepPads()
                             a.set (e, "Next", 1.0);
                         a.set (e, "Trigger", 1.0);
                     }
+                    // The SP-16 returns to the original step at note-off.
+                    if (sp16Edition && at == 128 * 60) a.set (e, "Reset", 1.0);
                 }, sequencer);
                 if (debug && pad != sequencer)
                     std::printf ("debug pad %d (EG %g) differs from its step\n", key, mode);
@@ -1456,7 +1458,13 @@ void testStepPads()
         });
         const double s1 = hz (l, 0.05, 0.38), p3 = hz (l, 0.45, 0.78), s2 = hz (l, 0.85, 1.18), p4 = hz (l, 1.25, 1.58), back = hz (l, 1.65, 1.95);
         if (debug) std::printf ("debug pads stopped: %.1f %.1f %.1f %.1f %.1f\n", s1, p3, s2, p4, back);
-        CHECK (near (s1, c5, 0.005) && near (p3, g5, 0.005) && near (s2, c6, 0.005) && near (p4, c4, 0.005) && near (back, c5, 0.005));
+        CHECK (near (s1, c5, 0.005) && near (s2, c6, 0.005) && near (back, c5, 0.005));
+        if (sp16Edition)
+        {
+            CHECK (near (hz (l, 0.42, 0.52), g5, 0.005));
+            CHECK (near (hz (l, 0.55, 0.78), c5, 0.005) && near (p4, c6, 0.005));
+        }
+        else CHECK (near (p3, g5, 0.005) && near (p4, c4, 0.005));
     }
     // Playing (Rhythm 1 into Seq 1 on quarter notes: C5, C6, G5, C4 a half second each): pad 39 (C4) inside the first
     // step holds until the next clock, which plays step 2 as it would have; pad 37 (C6, as MIDI) inside step 3 the same.
@@ -1470,7 +1478,8 @@ void testStepPads()
         });
         const double w[6] = { hz (l, 0.05, 0.24), hz (l, 0.27, 0.49), hz (l, 0.55, 0.95), hz (l, 1.02, 1.14), hz (l, 1.17, 1.49), hz (l, 1.55, 1.95) };
         if (debug) std::printf ("debug pads playing: %.1f %.1f %.1f %.1f %.1f %.1f\n", w[0], w[1], w[2], w[3], w[4], w[5]);
-        CHECK (near (w[0], c5, 0.005) && near (w[1], c4, 0.005) && near (w[2], c6, 0.005) && near (w[3], g5, 0.005) && near (w[4], c6, 0.005)
+        CHECK (near (w[0], c5, 0.005) && near (w[1], sp16Edition ? c5 : c4, 0.005) && near (w[2], c6, 0.005)
+               && near (w[3], g5, 0.005) && near (w[4], sp16Edition ? g5 : c6, 0.005)
                && near (w[5], c4, 0.005));
     }
     // A pad on Play's frame (its events come before the transport): Play at beat 2.2 puts Seq 1 on step 3 (G5) until
@@ -1517,7 +1526,9 @@ void testStepPads()
             });
             const double before = hz (l, 0.05, 0.19), after = hz (l, 0.25, 0.95);
             if (debug) std::printf ("debug bank key %d: %.1f then %.1f\n", b.key, before, after);
-            CHECK (near (before, c5, 0.005) && near (after, b.want, 0.005));
+            CHECK (near (before, c5, 0.005) && near (hz (l, 0.23, 0.39), b.want, 0.005));
+            if (sp16Edition) CHECK (near (hz (l, 0.43, 0.95), c5, 0.005));
+            else CHECK (near (after, b.want, 0.005));
         }
         // The octave belongs to the pad's step: Next after it moves the sequencer to step 2 (C6) for both 36 and 52,
         // with no octave left over.
@@ -1546,8 +1557,10 @@ void testStepPads()
                 if (at == 128 * 200) e.note (0, CLAP_EVENT_NOTE_OFF, key);
             });
             const double want = c5 * std::pow (2.0, (key - 60) / 12.0);
-            if (debug) std::printf ("debug run off key %d: %.1f (want %.1f)\n", key, hz (l, 0.3, 0.9), want);
-            CHECK (near (hz (l, 0.3, 0.9), want, 0.005) && rms (l, 20000, 2400) > 0.01);
+            const double played = hz (l, 0.3, 0.51);
+            if (debug) std::printf ("debug run off key %d: %.1f (want %.1f)\n", key, played, want);
+            CHECK (near (played, want, 0.005) && rms (l, 20000, 2400) > 0.01);
+            CHECK (near (hz (l, 0.56, 0.90), sp16Edition ? c5 : want, 0.005));
         }
     }
     // Run off: the pads are notes again (40 is -20, E3; 48 an octave down, C4), held as a gate; switched on, a pad
@@ -1565,7 +1578,10 @@ void testStepPads()
         });
         const double w[4] = { hz (l, 0.22, 0.58), hz (l, 0.62, 0.78), hz (l, 0.82, 1.18), hz (l, 1.22, 1.7) };
         if (debug) std::printf ("debug run off: %.1f %.1f %.1f %.1f\n", w[0], w[1], w[2], w[3]);
-        CHECK (near (w[0], e3, 0.005) && near (w[1], e3, 0.005) && near (w[2], e3, 0.005) && near (w[3], c4, 0.005));
+        CHECK (near (hz (l, 0.22, 0.38), e3, 0.005));
+        if (sp16Edition) CHECK (near (hz (l, 0.42, 0.58), c5, 0.005));
+        else CHECK (near (w[0], e3, 0.005));
+        CHECK (near (w[1], sp16Edition ? c5 : e3, 0.005) && near (w[2], sp16Edition ? c5 : e3, 0.005) && near (w[3], c4, 0.005));
     }
     // Gates (EG On, a short VCA decay, stopped). Run off: notes 40 and 60 hold the EGs while they are down. Run on:
     // pads 40 and 60 (bank B) do not (one hit that decays while the key is still down).
@@ -1694,7 +1710,7 @@ void testStepPads()
 }
 
 // The drum map hdslaveOS reads from the plug-in's library: in the binary, parsing (16 voices, notes 36-51, named).
-// A note played with Run off transposes both VCOs, and goes on doing so once released (Run on again too). A state or
+// Only the MPC keeps a Run-off transposition after release. On SP-16 even a drone returns to the patch. A state or
 // preset loaded then starts from the patch as saved: what the released note left goes. A note still held keeps its pitch,
 // and what it leaves once let go goes too (testLoadUnderHeldNote; EG: Hold has no end to ring out to, so there it goes
 // as the key does).
@@ -1754,11 +1770,12 @@ void testLoadDropsTransposition()
             if (under)
                 load (a, saved); // held: a load keeps its pitch
             CHECK (near (pitch (a), c5 / 4.0, 0.003));
-            send (a, release.send); // let go: the pitch stays, until a load. Loaded already, the drone is the patch's again
+            send (a, release.send);
+            const double released = sp16Edition || under ? c5 : c5 / 4.0;
             a.render (24000, 128, l, r, still); // the drone itself, before pitch()'s Trigger plays anything after it
-            CHECK (release.silences || near (hz (l, 0.0, 0.5), under ? c5 : c5 / 4.0, 0.003));
+            CHECK (release.silences || near (hz (l, 0.0, 0.5), released, 0.003));
             const double let = pitch (a);
-            CHECK (near (let, under ? c5 : c5 / 4.0, 0.003));
+            CHECK (near (let, released, 0.003));
             if (! under)
                 load (a, saved);
             const double after = pitch (a);
@@ -1766,10 +1783,10 @@ void testLoadDropsTransposition()
             CHECK (near (after, c5, 0.003));
             send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_ON, 48); }); // the keys play on from there
             CHECK (near (pitch (a), c5 / 2.0, 0.003));
-            send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 48); }); // and leave their pitch as ever
-            CHECK (near (pitch (a), c5 / 2.0, 0.003));
+            send (a, [] (Instance&, Events& e) { e.note (0, CLAP_EVENT_NOTE_OFF, 48); });
+            CHECK (near (pitch (a), sp16Edition ? c5 : c5 / 2.0, 0.003));
         }
-    // Run on again keeps the note's transposition, a knob or a page's edit too; only a load drops it: this state, and
+    // On MPC only, the note's transposition stays through Run, knob or page edits. A load drops it on both: state and
     // every preset (the same held tone dialled in after it, to measure).
     const auto transposed = [&] (Instance& a) {
         a.setup (dronePatch (a, { { "Run", 0.0 } }));
@@ -1789,7 +1806,7 @@ void testLoadDropsTransposition()
                 CHECK (screen->input (a.plugin, &e));
             CHECK (a.value ("Rhythm 3") == 7.0);
         }
-        CHECK (near (pitch (a), c5 / 4.0, 0.003));
+        CHECK (near (pitch (a), sp16Edition ? c5 : c5 / 4.0, 0.003));
         load (a, saved);
         CHECK (near (pitch (a), c5, 0.003));
     }
@@ -1880,7 +1897,7 @@ void testLoadUnderHeldNote()
                           [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) next.send (a, e); });
                 const double got = hz (l, 0.02, 0.1);
                 if (debug) std::printf ("debug %s after a note %s (%s): %.2f Hz\n", next.name, loaded ? "loaded under" : "held", rings ? "ringing" : "over", got);
-                CHECK (near (got, loaded ? next.hz : next.hz / 4.0, 0.01));
+                CHECK (near (got, sp16Edition || loaded ? next.hz : next.hz / 4.0, 0.01));
             }
             CHECK (rung[0] == rung[1]);
         }
@@ -1917,7 +1934,7 @@ void testLoadUnderHeldNote()
         send (a, trigger, 12000);
         const double got = hz (l, 0.0, 0.25);
         if (debug) std::printf ("debug %d let go last: %.2f Hz\n", last, got);
-        CHECK (near (got, last == 36 ? c5 : c5 / 2.0, 0.003));
+        CHECK (near (got, sp16Edition || last == 36 ? c5 : c5 / 2.0, 0.003));
     }
 }
 

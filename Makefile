@@ -74,11 +74,16 @@ sanitize: $(ART) $(SOURCES) $(HEADERS) tests/host.cpp tests/unit.cpp tests/wav.h
 
 # The SP-16 edition: the same sources with NECRONOMICON_SP16, built for the unit's Cortex-A9 (softfp, NEON) with
 # sp16plugins 0.2's toolchain. Test programs carry libstdc++ and libgcc and run under qemu-arm on the unit's libraries.
-SP16_VERSION := 0.3.3-sp16.1
+SP16_VERSION := 0.3.3-sp16.2
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_FLAGS := -DNECRONOMICON_SP16 -DNECRONOMICON_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
-SP16_HEADERS := $(HEADERS) $(ART) $(wildcard third_party/sp16plugins/sixteen/*.h)
+SP16_ART := $(OUT)/ui/orbits.h
+$(SP16_ART): tools/sp16_orbits.py assets/liquid-light/silver-thorn.ppm assets/liquid-light/controls.ppm
+	@mkdir -p $(OUT)/ui
+	python3 tools/sp16_orbits.py $@
+
+SP16_HEADERS := $(HEADERS) $(SP16_ART) $(ART) $(wildcard third_party/sp16plugins/sixteen/*.h)
 SP16_RUN ?= qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot
 SP16_TEST_FLAGS := -std=c++17 -O2 $(WARN) -Wno-psabi -Ithird_party/clap/include
 SP16_STATIC := -static-libstdc++ -static-libgcc
@@ -119,7 +124,7 @@ sp16-test: $(OUT)/Necronomicon-sp16.clap $(OUT)/sp16-unit $(OUT)/sp16-host $(OUT
 	$(SP16_RUN) $(OUT)/sp16-panel $(OUT)/Necronomicon-sp16.clap $(OUT)/sp16
 	$(SP16_RUN) $(OUT)/sp16-fingerprint $(OUT)/Necronomicon-sp16.clap tests/fingerprint-sp16.txt > $(OUT)/sp16/fingerprint.log
 
-sp16-sanitize: $(ART) $(SOURCES) $(SP16_HEADERS) tests/host.cpp tests/unit.cpp tests/sp16.cpp tests/wav.h tests/png.h src/melodee_screen.h Makefile
+sp16-sanitize: $(SOURCES) $(SP16_HEADERS) tests/host.cpp tests/unit.cpp tests/sp16.cpp tests/wav.h tests/png.h src/melodee_screen.h Makefile
 	@mkdir -p $(OUT)/sp16-san
 	$(CXX) -std=c++17 $(SAN) $(WARN) -fPIC -shared -Ithird_party/clap/include -Isrc -I$(OUT)/ui $(SP16_FLAGS) $(SOURCES) -o $(OUT)/sp16-san/Necronomicon-sp16.clap
 	$(CXX) -std=c++17 $(SAN) $(WARN) -Isrc $(SP16_FLAGS) tests/unit.cpp -o $(OUT)/sp16-san/unit
@@ -130,7 +135,7 @@ sp16-sanitize: $(ART) $(SOURCES) $(SP16_HEADERS) tests/host.cpp tests/unit.cpp t
 	$(OUT)/sp16-san/panel $(OUT)/sp16-san/Necronomicon-sp16.clap $(OUT)/sp16-san
 
 # The bench as the SP-16 edition, at fixed addresses for tools/bench-sp16.sh's markers.
-$(OUT)/sp16/bench: $(ART) tests/bench.cpp $(SOURCES) $(SP16_HEADERS) Makefile
+$(OUT)/sp16/bench: tests/bench.cpp $(SOURCES) $(SP16_HEADERS) Makefile
 	@mkdir -p $(OUT)/sp16
 	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie -DNECRONOMICON_BENCH_MARKERS $(SP16_FLAGS) \
 		-Ithird_party/clap/include -Isrc -I$(OUT)/ui tests/bench.cpp $(SP16_STATIC) -o $@

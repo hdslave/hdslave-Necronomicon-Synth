@@ -128,7 +128,7 @@ three above A and two below. A bank is an octave: every bank plays the same 16 p
   Run is on (a MIDI clip, an external keyboard) plays them as steps; with Run off nothing changed.
 - There are no drum voices; nothing plays a fixed sound per pad.
 
-A note off and Melodee's All Notes Off (CC 123) end only notes held as notes: a pad's step is never held, so they
+On MPC, a note off and Melodee's All Notes Off (CC 123) end only notes held as notes: a pad's step is never held, so they
 never touch it, and a pad's note off never ends another held note. All Sound Off (CC 120, or a choke for every key)
 is the exception: it silences the sounding voice at once, an EG: Hold drone included. A choke for one key ends that
 key as a note off does, and once no key is held it silences the voice as All Sound Off does (a key under another one
@@ -292,18 +292,52 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.1` is the SP-16 edition, for [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) (`7e9603d`)
-with both versions of its screen extension. It is the same engine, parameters, presets and state as 0.3.3 (the same
-CLAP id), built with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13. In place of
-the MPC page it draws a 780 x 285 touch page of its own and offers twelve encoder pages (`clap.remote-controls`); the
-[control guide](docs/control-guides/sp16/README.md) shows them. **Not yet run on an SP-16, and not listened to:**
-everything below ran in containers and under QEMU.
+Version `0.3.3-sp16.2` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+interfaces from `7e9603d`. It keeps the CLAP id, parameters, factory presets and saved state of 0.3.3.
+Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
+
+**Note releases on SP-16.** The key map above applies with one important difference for existing patterns.
+The SP-16 follows sections 4.3–4.5 of the [note specification](https://github.com/hdslave/sp16plugins/blob/637143d/SPEC.md#4-notes).
+With Run off, hold a key for as long as its transposition should last. When all keys are up the note can
+ring out at its own pitch, then the next trigger plays at the patch pitch. An EG Hold drone returns to the
+patch pitch on release. With Run on, releasing a step pad returns just its row to the underlying pattern.
+A newer pad on the same row replaces it. The row's clock, Reset, Next, turning Run off and loading a patch
+also end the pad selection. Releasing an older note by id leaves the newer attack alone. The host's first
+Stop releases the notes and its second Stop silences the voice. The MPC keeps its existing behaviour.
+
+On the 780 × 285 panel, follow a wheel from twelve o’clock to the sequencer it drives. A soft colour
+ripple spreads from the passing leg when it triggers a step. The jewel below flashes with it. The upper
+line leads to Seq 1 in turquoise, the lower to Seq 2 in copper. Tap a jewel to connect or disconnect
+that wheel. The two pitch rows show the shape of each sequence and the step playing now.
+Tap SEQ to choose which voices follow each row. VCO and MIX show the oscillators in place of the steps.
+
+The MPC edition’s Silver Thorn arches surround four thermal wheels. The fine marks inside the
+frames show the clock face. Lilac plates identify the wheel pair assigned to the six knobs.
+A wheel set to /4 turns a quarter revolution
+every four clock ticks. The wheels follow the sequencer clock between pulses and after Reset.
+The ripple follows the thermal colours of each leg and the glass. A bright crest and a softer
+wake sweep across the whole wheel in a quarter note or two crossings, whichever comes first.
+The previous wave can finish during the next pulse. Only the new pulse lights the jewel in the
+colour of its sequencer. A pulse cancelled by XOR on both rows starts no wave. In frames where
+only the glass moves, the panel repaints the 72 × 72 face and leaves the frame and labels in place.
+At build time, `tools/sp16_orbits.py` fits the MPC metalwork to the wider touch panel and
+generates the clock marks, legends and envelope shapes. `tools/liquid_art.py` supplies the
+original wordmark, thermal frames and palettes.
+
+Each of the twelve banks assigns six touch strips to the six encoders in order. DriftOS labels
+the knobs using `clap.remote-controls` and CLAP parameter names. Touch a strip or turn a knob
+to see a brief explanation in the nameplate. See the [control guide](docs/control-guides/sp16/README.md)
+for the full mapping.
+
+![R1 at twelve with its upper jewel lit as Seq 1 advances](docs/control-guides/sp16/rhythm.png)
+
+This revision still needs a hands-on check and a listening pass on the SP-16.
 
 In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp16plugins checkout for the package:
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.1-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.2-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -313,7 +347,8 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
   with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
   `tests/fingerprint-sp16.txt`. That file has its own hashes: the ARM build's arithmetic differs from the MPC's in the
-  last bits, so none of the 50 equals the MPC's.
+  last bits. This revision updates 21 of the 50 SP-16 references for the release behaviour above. The six
+  factory presets and the two performance cases retain their previous hashes.
 - `make sp16-sanitize` builds and runs `tests/unit.cpp`, `tests/host.cpp` and `tests/sp16.cpp` with `NECRONOMICON_SP16` under AddressSanitizer and UBSan.
 - `make sp16-preview` builds a Linux arm64 copy for the DriftOS desktop preview,
   `build/preview/data/driftos/Plugins/Necronomicon.clap`.
@@ -323,32 +358,40 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
 `tests/sp16.cpp` loads the built plug-in through CLAP and checks:
 - the encoder pages: twelve, six parameters each, all existing, none twice on a page, every parameter on one, the last
   two slots empty; the selector turns through them and tells the host each one (`suggest_page`); the older screen
-  API's six knobs follow them; tabs and bank chips pick theirs;
-- every touch control on every page (480): drags up, right, down and left change that parameter alone, the right way,
-  inside one gesture that begins and ends once, and mark the state dirty once; a tap steps a choice and leaves a
-  number alone; Reset, Next and Trigger, and the selector's push, play exactly as the host's own presses at a block's
-  first frame do, and differently from no press;
+  API's six knobs follow them. A second tap on the same bank restores its encoder mapping.
+- Touch targets stay inside the canvas without overlapping. The six strips sit above their physical controls and the
+  thermal wheels keep bright cores and cool contours. A single encoder edit lights the matching strip and target,
+  explains the control in the title area and clears after 1.44 seconds. The rotation check compares the glass
+  at each pulse against the lit sequencer step on a four-leg wheel, verifies movement between ticks and checks
+  that the wheel stops with playback. All sixteen divisions get a quarter-turn check after a song jump.
+  The ripple tests compare two turning wheels through a full beat. They check travel to the sides and
+  bottom of the glass, overlap on fast repeats, fade, stopping and the timing of the route jewels.
+- All 378 touch assignments across the twelve pages. Each drag changes one parameter, sends one gesture and marks
+  the state dirty once. A tap steps a choice and leaves a number alone. Reset, Next, Trigger and the selector's
+  push produce the same audio as host presses on the first frame of a block. Each press also changes the output.
 - a drag cut short by the page closing (its timer then unregistered) or by a preset load ends its gesture, and
   nothing of it is sent after; edits a host refuses wait and go out once; a flush with no queue asks for nothing;
-- state saved after page edits loads back the same; values flushed before activation play exactly as the same values
-  loaded from a state;
+- The last drag survives immediate deactivation. A later host value still wins. State saved after page
+  edits loads back the same. Values flushed before activation sound the same as values loaded from a state.
+- Note id, channel and key select which notes to release. Tests cover two rows, overlapping keys, delayed
+  chokes, bank shifts, the two Stop messages and the original pitch after the last key is released.
 - painting: nothing outside the canvas or past a row's width, every pixel opaque; the reported rectangles cover every
   changed pixel (the host's picture rebuilt from them alone equals the plug-in's surface and a whole repaint, over
-  1,552 frames of playing, touching and turning); every frame asked for changes something; nothing is asked for
+  1,429 frames of playing, touching and turning); every frame asked for changes something; nothing is asked for
   while closed, while stopped and still, or when a value the page does not show changes; a 390 x 143 canvas and the
   older 780 x 285 API.
 
-Each group was seen failing on a deliberately broken build: no gesture end, no `mark_dirty`, a close that leaves the
+Earlier tests used deliberately broken builds to check these failures, including no gesture end, no `mark_dirty`, a close that leaves the
 drag or the timer, a parameter twice on an encoder page, no `suggest_page`, paint past the canvas, a dropped dirty
 rectangle, the playing step left out of what decides a repaint, a paint asked for every block, page values not kept,
 a load that lets the page's unsent values through, a flush not taken at once, a page press dropped, and touches on
 a small canvas not scaled back.
 
-The sp16plugins checker (`sp16plugins-check --unit` and `--zip`, built for ARM) passes with one warning: Reset, Next
-and Trigger spring back to rest (SPEC 6.6 advises against momentary parameters; they stay, since saved projects refer
-to them).
+The ARM sp16plugins checker warns about Reset, Next and Trigger springing back to rest (SPEC 6.6).
+Saved projects refer to these buttons. The default patch decays too quickly for three note and choke
+checks, so the host tests also exercise sustained notes, overlapping note ids and wildcard stops.
 
-One thing differs from the MPC edition's CLAP layer, behind the define: on ARMv7 the audio callback sets flush-to-zero
+On ARMv7 the SP-16 audio callback sets flush-to-zero
 and round-to-nearest for the block and puts the host's floating-point controls back after. A value flushed while the
 plug-in is inactive reaches the engine at once, as a state or preset loaded while inactive does, in both editions since
 0.3.2 (up to 0.3.1 the MPC edition eased to it at the first block, which the checker's state round trip, SPEC 7.1,
@@ -356,15 +399,17 @@ hears). hdslaveOS never calls that flush.
 
 ### SP-16 cost
 
+These measurements cover audio processing in 0.3.3-sp16.2. They exclude drawing the interface.
+
 Guest instructions per 64-frame process call at 44.1 kHz, counted under `qemu-arm -cpu cortex-a9` by
 `tools/bench-sp16.sh` (a QEMU plug-in counts from `bench_begin` to `bench_end` around each call of `tests/bench.cpp`
 built as the SP-16 edition; 4 seconds, 2,756 calls; the same patches as the MPC table above):
 
 | Case | Average | Most in one call |
 |---|---|---|
-| Everything busy (`worst`) | 54,736 | 68,791 |
-| The default pattern with a shorter decay (`typical`) | 25,438 | 64,199 |
-| Stopped | 647 | 5,320 |
+| Everything busy (`worst`) | 54,848 | 69,325 |
+| The default pattern with a shorter decay (`typical`) | 25,515 | 64,604 |
+| Stopped | 684 | 5,382 |
 
 These are counts in an emulator, not times on a unit: how many the Cortex-A9 retires a cycle, cache misses and the
 page's own drawing are not in them, and the bench links the code into a program rather than loading the `.clap`.

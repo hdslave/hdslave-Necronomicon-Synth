@@ -14,13 +14,12 @@ namespace necronomicon::sp16
 using Ink = uint32_t;
 enum Type { Label = 0, Control = 1, Value = 2 }; // Barlow SemiBold 13, 16 and 22 px (sp16_font.h)
 
-// Necronomicon's inks: the MPC page's deep indigo, violet cards, silver-lilac, the current step's amber.
+// Smoked glass, silver and the two signal paths. Keep the lane colours stable across all banks.
 namespace ink
 {
-constexpr Ink bg = 0xff120b34, panel = 0xff1b1236, card = 0xff21192e, cardOn = 0xff301747, plateOff = 0xff352a43;
-constexpr Ink rim = 0xff4b2a65, rimSoft = 0xff62506f, rule = 0xff42344d, track = 0xff2b2140;
-constexpr Ink paper = 0xfffff2e6, soft = 0xfffacae8, label = 0xffdfcfe4, muted = 0xffa291ae, dim = 0xff6d5c7c;
-constexpr Ink lilac = 0xffd5b1fa, glint = 0xffd698f3, amber = 0xffffc59a, amberEdge = 0xffffdfae, mint = 0xff7effbd;
+constexpr Ink bg = 0xff120b34, panel = 0xff22192f, face = 0xff392947, edge = 0xff937fa9, track = 0xff594663;
+constexpr Ink paper = 0xfffff2e6, label = 0xfff4dff5, muted = 0xffbfafce, silver = 0xffe3d1f5, shadow = 0xff0c071a;
+constexpr Ink lane[] = { 0xff6be4d1, 0xffffa16f };
 }
 
 constexpr Ink mix (Ink a, Ink b, unsigned weight) // weight 0..256 of b
@@ -81,19 +80,30 @@ struct Canvas
         box (x, y, wide, 1, c), box (x, y + high - 1, wide, 1, c);
         box (x, y, 1, high, c), box (x + wide - 1, y, 1, high, c);
     }
-    // A plate with cut corners, as the MPC page draws its step plates: face inside, edge around.
-    void plate (int x, int y, int wide, int high, Ink face, Ink edge, int cut = 3) const
+    // Chamfered enamel with a narrow polished lip. The centre stays quiet behind the lettering.
+    void plate (int x, int y, int wide, int high, Ink face, Ink edge, int cut = 4) const
     {
+        const bool silver = face == ink::silver;
         for (int j = 0; j < high; ++j)
         {
-            const int in = std::max (0, cut - j) + std::max (0, j - (high - 1 - cut));
-            const bool rimRow = j == 0 || j == high - 1;
-            box (x + in, y + j, wide - 2 * in, 1, rimRow ? edge : face);
-            if (! rimRow)
-                dot (x + in, y + j, edge), dot (x + wide - 1 - in, y + j, edge);
+            const int d = std::min (j, high - j - 1), inset = std::max (0, cut - d);
+            const int left = x + inset, right = x + wide - 1 - inset;
+            const Ink rim = j < high / 2 ? mix (edge, ink::paper, j == 0 ? 74 : 20) : mix (edge, ink::shadow, 70);
+            Ink surface = mix (face, ink::paper, 36 * (high - j) / high);
+            if (j > high / 2) surface = mix (face, ink::shadow, 38 * (j - high / 2) / (high / 2));
+            if (silver) surface = mix (0xff8b70ae, ink::paper, 70 + 132 * (high - j) / high);
+            if (d == 1) surface = mix (face, ink::shadow, 145);
+            box (left, y + j, right - left + 1, 1, d == 0 ? rim : surface);
+            if (d > 0)
+            {
+                dot (left, y + j, rim);
+                dot (right, y + j, rim);
+                dot (left + 1, y + j, ink::shadow);
+                dot (right - 1, y + j, ink::shadow);
+            }
         }
     }
-    // RGB bytes (the MPC page's printed art), `pitch` pixels a row.
+    // RGB bytes, `pitch` pixels a row.
     void print (int x, int y, const unsigned char* rgb, int pitch, int wide, int high) const
     {
         const Rect r = Rect { x, y, wide, high }.meet (clip);

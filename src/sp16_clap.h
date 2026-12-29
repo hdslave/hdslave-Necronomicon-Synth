@@ -73,7 +73,7 @@ void suggest (Plugin& p)
 
 void selectPage (Plugin& p, int page)
 {
-    if (page == p.editor.page) return;
+    // The host can move its own knob bank. Reassert the mapping even on a repeat tap.
     p.editor.select (page);
     suggest (p);
 }
@@ -106,14 +106,11 @@ const clap_plugin_remote_controls remoteControls {
     }
 };
 
-// A clock's flare shrinks one step a tick, each a new picture; the timer asks for nothing once it is out. Without
-// timers there is no flare, and a render changes nothing by itself.
+// Follow the actual song position, even when the host skips or delays a UI tick.
 const clap_plugin_timer_support timerSupport {
     [] (const clap_plugin* plugin, clap_id id) {
         auto& p = of (plugin);
-        if (id != p.timer || ! p.editor.moving()) return;
-        --p.editor.flash;
-        askPaint (p);
+        if (id == p.timer && p.editor.tick (p.position.load (std::memory_order_acquire))) askPaint (p);
     }
 };
 
@@ -135,7 +132,7 @@ void openScreen (const void* raw, uint16_t w, uint16_t h)
     if (p.visible.load (std::memory_order_acquire)) closeScreen (raw);
     p.editor.open (w, h, p.position.load (std::memory_order_acquire));
     if (p.display && p.timers && p.timers->register_timer && p.timers->unregister_timer
-        && ! p.timers->register_timer (p.host, 40, &p.timer))
+        && ! p.timers->register_timer (p.host, 32, &p.timer))
         p.timer = CLAP_INVALID_ID;
     p.editor.animate = p.timer != CLAP_INVALID_ID;
     p.paintPending.store (false, std::memory_order_release);
@@ -232,7 +229,11 @@ bool touch (const void* raw, int32_t phase, int32_t sx, int32_t sy)
     }
     else if (up && info.kind == Kind::choice && p.edits.begin (p.values, ed.held))
         editValue (p, p.edits.last >= info.max ? info.min : p.edits.last + 1.0f, true);
-    if (up) finishEdit (p);
+    if (up)
+    {
+        ed.linger (ed.held);
+        finishEdit (p);
+    }
     else if (p.edits.open) wakeEditor (p);
     return true;
 }

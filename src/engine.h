@@ -455,6 +455,11 @@ public:
         reached = -1.0e300;
         rhythmPosition = 0;
         origin = 0;
+#ifdef NECRONOMICON_SP16
+        screenHits = 0;
+        screenHome = true;
+        tail = {};
+#endif
         countedGrid = clockBeats();
         now = 0;
         clockedAt = -(int64_t (1) << 40); // no clock played yet
@@ -479,6 +484,16 @@ public:
         if (id >= ParamId::count || knob[id] == v)
             return;
         knob[id] = v;
+#ifdef NECRONOMICON_SP16
+        if (id == ParamId::run || id == ParamId::clockDiv) screenHits = 0;
+        if (id == ParamId::run)
+        {
+            if (v < .5f) shown[0] = shown[1] = -1;
+            else if (playing) syncWheelClock();
+        }
+        if (id >= ParamId::rhythm1 && id <= ParamId::rhythm4)
+            screenHits &= ~(15u << (4 * (id - ParamId::rhythm1)));
+#endif
         dirty = true;
         if (id == ParamId::clockDiv)
             regridWanted = true;
@@ -501,6 +516,10 @@ public:
             for (int s = 0; s < 2; ++s)
                 step[s] = 0, fresh[s] = true, shown[s] = -1;
             rhythmPosition = 0;
+#ifdef NECRONOMICON_SP16
+            screenHits = 0;
+            screenHome = true;
+#endif
             resetWanted = playing; // the generators count again from the next clock (on the grid it falls on)
             snapPitch();
         }
@@ -512,6 +531,9 @@ public:
         }
         else // Trigger: sounds again after a panic, in Hold by gating the drone back on
         {
+#ifdef NECRONOMICON_SP16
+            tail = {}; // Trigger now owns the envelope.
+#endif
             silenced = false;
             if (outlived)
                 snapPitch();
@@ -533,15 +555,31 @@ public:
     // before Run went on, which that off lets go of).
     // With Run off, every note: both VCOs move by its distance from middle C (the panel's 1 V/octave input, normalled
     // to both) and stay there after it ends; the EGs start and hold at the top while any note is down. The last note
-    // held wins.
+    // held wins. The lasting selection and transpose are MPC behaviour.
 #ifdef NECRONOMICON_SP16
-    void noteOn (int key, int32_t noteId = -1)
+    // A pad temporarily overrides one row. A keyboard note transposes both.
+    // Neither role latches on the SP-16. Preserve the key as sent by the host
+    // so a release can identify its target even after Run or the bank changes.
+    struct Note
     {
-        silenced = false; // a fresh note sounds again after a panic
+        int key = -1;
+        int32_t id = -1;
+        int channel = -1;
+        bool matches (int k, int32_t n, int ch) const
+        {
+            return key >= 0 && (k < 0 || key == k) && (n < 0 || id == n) && (ch < 0 || channel == ch);
+        }
+    };
+
+    void noteOn (int key, int32_t noteId = -1, int channel = 0)
+    {
+        silenced = false;
+        const Note note { key, noteId, channel };
         if (knob[ParamId::run] >= 0.5f)
         {
             const PadKey pad = padOf (key);
             const int s = (pad.slot >> 2) & 1;
+            padNote[s] = tail = note;
             shown[s] = pad.slot & 3;
             shownAt[s] = (int64_t) now;
             shownShift[s] = (float) pad.shift;
@@ -552,67 +590,58 @@ public:
                 applyGate();
             return;
         }
-        noteOff (key, noteId);
+        // A new note, even on the same key. A wildcard off releases every
+        // matching copy, while an id-specific off removes just that note.
         if (held == maxHeld)
         {
-            std::memmove (keys, keys + 1, sizeof (int) * (maxHeld - 1));
-            std::memmove (noteIds, noteIds + 1, sizeof (int32_t) * (maxHeld - 1));
+            std::memmove (keys, keys + 1, sizeof (Note) * (maxHeld - 1));
             --held;
-            loadedOver = std::max (loadedOver - 1, 0);
         }
-        keys[held] = key;
-        noteIds[held] = noteId;
-        ++held;
+        keys[held++] = tail = note;
         outlived = false;
         transpose = (float) (key - middleC);
         snapPitch();
         vcfEg.trigger(), vcaEg.trigger();
         applyGate();
     }
-    void noteOff (int key, int32_t noteId = -1)
+
+    void noteOff (int key, int32_t noteId = -1, int channel = -1)
     {
-        int kept = 0, before = 0;
+        bool returned = false;
+        for (int s = 0; s < 2; ++s)
+            if (shown[s] >= 0 && padNote[s].matches (key, noteId, channel))
+                shown[s] = -1, returned = true;
+        int kept = 0;
         for (int i = 0; i < held; ++i)
+            if (! keys[i].matches (key, noteId, channel))
+                keys[kept++] = keys[i];
+        if (kept != held)
         {
-            const bool matchKey = key < 0 || keys[i] == key;
-            const bool matchId = noteId < 0 || noteIds[i] == noteId;
-            if (! (matchKey && matchId))
+            // The last key's own decay can ring at its pitch. As with a key
+            // held across a load, the next attack uses the patch's pitch.
+            letGo (kept, 0);
+            if (held > 0)
             {
-                keys[kept] = keys[i];
-                noteIds[kept] = noteIds[i];
-                ++kept;
-                before += i < loadedOver;
+                if (tail.matches (key, noteId, channel)) tail = keys[held - 1];
+                const float pitch = float (keys[held - 1].key - middleC);
+                if (pitch != transpose) transpose = pitch, returned = true;
             }
+            applyGate();
         }
-        if (kept == held)
-            return;
-        letGo (kept, before);
-        if (held > 0 && transpose != (float) (keys[held - 1] - middleC))
-        {
-            transpose = (float) (keys[held - 1] - middleC);
-            snapPitch();
-        }
-        applyGate();
-    }
-    void allNotesOff()
-    {
-        letGo (0, 0);
-        applyGate();
+        if (returned) snapPitch();
     }
 
-    // A choke of one key (a host's choke group, or hdslaveOS's silence key by key): the key ends as a note off does,
-    // and once no key is held the voice stops at once, as All Sound Off stops it (the sound was that key's, or a step's,
-    // a pad's or EG: Hold's own). A key under another one still held only leaves the held list. (hdslaveOS sends CC 120
-    // itself straight after its chokes, so there the end is the same as it was.)
-    void choke (int key, int32_t noteId = -1)
+    void allNotesOff() { noteOff (-1); }
+
+    void choke (int key, int32_t noteId = -1, int channel = -1)
     {
+        // A late choke for a superseded one-shot cannot own the new attack.
+        const bool matched = tail.matches (key, noteId, channel);
+        const bool unkeyed = tail.key < 0 && noteId < 0 && (key < 0 || egMode() == 2);
         const int was = held;
-        noteOff (key, noteId);
-        // A choke naming a specific id panics when nothing is held after it: in Run mode the pad note is
-        // one-shot and never held, so an id-only choke (key -1) of the triggering pad must still stop the
-        // EG tail. A stale id with nothing sounding in Run-off mode panics on silence (harmless).
-        if (held == 0 && (noteId < 0 ? key >= 0 : (was > 0 || knob[ParamId::run] >= 0.5f)))
-            panic();
+        noteOff (key, noteId, channel);
+        if (held == 0 && (matched || unkeyed || (was > 0 && tail.key < 0)))
+            panic (false);
     }
 #else
     void noteOn (int key)
@@ -681,6 +710,13 @@ public:
     // eases there, as every loaded value does.
     void loaded()
     {
+#ifdef NECRONOMICON_SP16
+        if (shown[0] >= 0 || shown[1] >= 0)
+        {
+            shown[0] = shown[1] = -1;
+            dirty = true; // a patch never inherits a transient pad or its bank
+        }
+#endif
         loadedOver = held;
         outlived = held == 0;
         dropOutlived();
@@ -690,9 +726,19 @@ public:
     // rest and the filter and decimator emptied, and the gate stays off until a note, Trigger or an EG-mode
     // change sounds again. Sequencer clocks in EG: On are not gated on `silenced`: while playing, the next
     // step sounds again. (All Notes Off above only ends held notes, as it should.)
+#ifdef NECRONOMICON_SP16
+    void panic (bool all = true)
+    {
+        tail = {};
+        if (all && (shown[0] >= 0 || shown[1] >= 0))
+            shown[0] = shown[1] = -1, dirty = true;
+        letGo (0, 0);
+        dropOutlived();
+#else
     void panic()
     {
         letGo (0, 0);
+#endif
         silenced = true;
         gated = false;
         vcfEg.gate = vcaEg.gate = false;
@@ -706,8 +752,29 @@ public:
     // A single snapshot for the screen. Both sequencers may advance on the same clock.
     uint64_t screenPosition() const
     {
+#ifdef NECRONOMICON_SP16
+        const int a = shown[0] >= 0 ? shown[0] : step[0];
+        const int b = shown[1] >= 0 ? shown[1] : step[1];
+        return (uint64_t (rhythmPosition) << 4) | uint64_t ((b << 2) | a);
+#else
         return (uint64_t (rhythmPosition) << 4) | uint64_t ((step[1] << 2) | step[0]);
+#endif
     }
+
+#ifdef NECRONOMICON_SP16
+    uint16_t wheelHits() const { return playing ? screenHits : 0; }
+
+    // Read only. The dial uses the same grid and most recent clock as the sequencers, including a
+    // mid-song Reset. Clamp a transport correction until the next clock catches up.
+    unsigned clockFraction (unsigned previous, bool visible) const
+    {
+        if (screenHome) return 0;
+        if (! visible || ! playing || knob[ParamId::run] < .5f) return previous;
+        if (resetWanted || lastClock < origin) return 0;
+        const double part = position / clockBeats() - double (lastClock);
+        return part > 0 ? unsigned (std::min (part * 4096.0, 4095.0)) : 0;
+    }
+#endif
 
     // Where the sequence's own count is: for a host that gives no song position (0 when it last stopped).
     double ownPosition() const { return playing ? position : 0.0; }
@@ -798,6 +865,34 @@ private:
         return r;
     }
 
+#ifdef NECRONOMICON_SP16
+    // Two consecutive top crossings per wheel, two route bits each. A cancelled
+    // crossing advances the history too, but cannot start a wave or light a jewel.
+    uint16_t screenHits = 0;
+    bool screenHome = true;
+    // After changing grids or resuming Run, use the same grid for the whole
+    // and fractional parts even before the first clock on that grid.
+    void syncWheelClock()
+    {
+        if (resetWanted || knob[ParamId::run] < .5f) return;
+        rhythmPosition = std::max<int64_t> (0, lastClock - origin);
+        screenHome = lastClock < origin;
+    }
+    void recordHits (int64_t n, unsigned rows)
+    {
+        for (int g = 0; g < 4; ++g)
+        {
+            const unsigned shift = 4 * g;
+            if (! rows && ! (screenHits & (15u << shift))) continue;
+            if (n % std::max (1, int (knob[ParamId::rhythm1 + g]))) continue;
+            const unsigned sends = (knob[ParamId::rhythm1Seq1 + g] >= .5f ? 1u : 0u)
+                                 | (knob[ParamId::rhythm1Seq2 + g] >= .5f ? 2u : 0u);
+            const unsigned last = (screenHits >> shift) & 3;
+            screenHits = uint16_t ((screenHits & ~(15u << shift)) | ((last * 4 + (rows & sends)) << shift));
+        }
+    }
+#endif
+
     // Clock k from the song's top: each sequencer one of whose generators fires (by the logic) moves on a step, the
     // first after a Play, a jump or Reset playing the step it is on; then the EGs start (EG: On).
     void clock (int64_t k)
@@ -806,13 +901,22 @@ private:
             origin = k, resetWanted = false;
         clockedAt = (int64_t) now, clockedLoud = false;
         const int64_t n = k - origin;
+#ifdef NECRONOMICON_SP16
+        unsigned firedRows = 0;
+#endif
         if (knob[ParamId::run] < 0.5f || n < 0)
             return;
         rhythmPosition = n;
+#ifdef NECRONOMICON_SP16
+        screenHome = false;
+#endif
         bool moved = false;
         for (int s = 0; s < 2; ++s)
             if (pulseAt (routing (s), n))
             {
+#ifdef NECRONOMICON_SP16
+                firedRows |= 1u << s;
+#endif
                 if (fresh[s])
                     fresh[s] = false;
                 else
@@ -820,8 +924,14 @@ private:
                 shown[s] = -1; // a step pad's step gives way to the sequencer's
                 moved = true;
             }
+#ifdef NECRONOMICON_SP16
+        recordHits (n, firedRows);
+#endif
         if (! moved)
             return;
+#ifdef NECRONOMICON_SP16
+        if (egMode() == 1) tail = {};
+#endif
         snapPitch();
         if (egMode() == 1)
             vcfEg.trigger(), vcaEg.trigger(), clockedLoud = true;
@@ -839,6 +949,10 @@ private:
         const double late = (beats - (double) b * grid) / perFrame; // frames since the host's clock b
         origin = 0;
         regridWanted = resetWanted = false;
+#ifdef NECRONOMICON_SP16
+        screenHits = 0;
+        if (knob[ParamId::run] >= .5f) screenHome = false;
+#endif
         countedGrid = grid;
         reached = -1.0e300;
         // A jump whose clock b fell on the very frame a clock played here: a loop gone round inside a block (the host
@@ -852,17 +966,32 @@ private:
                 return;
             rhythmPosition = std::max<int64_t> (0, b);
             bool sounds = false;
+#ifdef NECRONOMICON_SP16
+            unsigned firedRows = 0;
+#endif
             for (int s = 0; s < 2; ++s)
             {
                 const Routing r = routing (s);
                 const int64_t c = pulsesUpTo (r, b);
                 fresh[s] = c == 0;
                 step[s] = c == 0 ? 0 : (int) ((c - 1) & 3);
-                sounds |= b >= 0 && pulseAt (r, b);
+                const bool fired = b >= 0 && pulseAt (r, b);
+                sounds |= fired;
+#ifdef NECRONOMICON_SP16
+                if (fired) firedRows |= 1u << s;
+#endif
             }
+#ifdef NECRONOMICON_SP16
+            if (firedRows) recordHits (b, firedRows);
+#endif
             snapPitch();
             if (sounds && ! clockedLoud && egMode() == 1)
+            {
+#ifdef NECRONOMICON_SP16
+                tail = {};
+#endif
                 vcfEg.trigger(), vcaEg.trigger(), clockedLoud = true;
+            }
             return;
         }
         // Just past a clock (less than a block: a Play landing a hair late, a wrap seen early enough): that clock
@@ -893,6 +1022,9 @@ private:
             origin = (int64_t) std::ceil ((double) origin * countedGrid / grid - 1.0e-9);
         countedGrid = grid;
         regridWanted = false;
+#ifdef NECRONOMICON_SP16
+        syncWheelClock();
+#endif
     }
 
     // Keys let go: `kept` are left, the first `before` of them held since before the last load (loadedOver). When the
@@ -900,8 +1032,11 @@ private:
     // EG: Hold drones on, else with what sounds next (snapPitch), so the note rings out at its own pitch.
     void letGo (int kept, int before)
     {
-        if (kept == 0 && held > 0 && held <= loadedOver)
-            outlived = true;
+#ifdef NECRONOMICON_SP16
+        if (kept == 0 && held > 0) outlived = true;
+#else
+        if (kept == 0 && held > 0 && held <= loadedOver) outlived = true;
+#endif
         held = kept;
         loadedOver = before;
         if (vcaEg.resting() || egMode() == 2)
@@ -1130,9 +1265,10 @@ private:
     int shown[2] { -1, -1 }; // the step a step pad put on each sequencer's outputs (-1: the sequencer's own)
     int64_t shownAt[2] {};   // the frame that pad arrived (a pad in Play's own block survives its relocate)
     float shownShift[2] {};  // that pad's bank: 12 semitones a bank above A (below: negative)
-    int keys[maxHeld] {};
 #ifdef NECRONOMICON_SP16
-    int32_t noteIds[maxHeld] {};
+    Note keys[maxHeld] {}, padNote[2] {}, tail {};
+#else
+    int keys[maxHeld] {};
 #endif
     int held = 0;
     int loadedOver = 0;    // how many of them (the first) were held when a state or preset was last loaded

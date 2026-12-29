@@ -125,13 +125,22 @@ void repaint (Plugin& p) { askPaint (p); }
 // paint (any thread; a closed page asks for nothing).
 void publishScreen (Plugin& p, bool colorsMoved = false)
 {
-    const uint64_t pos = p.engine.screenPosition();
-    const bool moved = pos != p.position.load (std::memory_order_relaxed);
-    if (moved) p.position.store (pos, std::memory_order_release);
-    bool unrouted = false;
-    for (int g = 0; colorsMoved && g < 4 && ! unrouted; ++g)
-        unrouted = p.applied[paramIndex (sp16::rhythmId (g, 1))] < 0.5f && p.applied[paramIndex (sp16::rhythmId (g, 2))] < 0.5f;
-    if (moved || unrouted || (p.movedBits & p.visibleBits.load (std::memory_order_relaxed)) != 0) askPaint (p);
+    // One atomic snapshot: four routing bits per wheel, 32 whole clock bits,
+    // 12 sub-tick bits sampled by the UI timer and the two 2-bit sequencer steps.
+    const uint64_t previous = p.position.load (std::memory_order_relaxed);
+    const uint64_t whole = p.engine.screenPosition();
+    const uint64_t base = (((whole >> 4) << 16) & sp16::positionMask) | (whole & 15)
+                        | (uint64_t (p.engine.wheelHits()) << sp16::historyShift);
+    const bool moved = base != (previous & ~uint64_t (0xfff0));
+    const bool newClock = ((base ^ previous) & (sp16::positionMask & ~uint64_t (0xffff))) != 0;
+    const unsigned fraction = p.engine.clockFraction (newClock ? 0 : unsigned (previous >> 4) & 4095u,
+                                                      p.visible.load (std::memory_order_relaxed));
+    const uint64_t pos = base | (fraction << 4);
+    if (pos != previous) p.position.store (pos, std::memory_order_release);
+    // Only the playback path can move colours, and it already checked the
+    // wheel routes. No need to read the bank mask between parameter changes.
+    if (moved || colorsMoved || (p.movedBits && (p.movedBits & p.visibleBits.load (std::memory_order_relaxed))))
+        askPaint (p);
     p.valuesMoved = false;
     p.movedBits = 0;
 }
@@ -278,6 +287,11 @@ void sendScreenEdits (Plugin& p, const clap_input_events* in, const clap_output_
 // only its values; a state or preset loaded (`loaded`) also drops what a released note left (Engine::loaded).
 void syncMainChanged (Plugin& p)
 {
+#ifdef NECRONOMICON_SP16
+    // Avoid an exclusive write in every idle callback. The exchange below
+    // still acquires all values published before a pending change.
+    if (! p.mainChanged.load (std::memory_order_relaxed)) return;
+#endif
     if (! p.mainChanged.exchange (false, std::memory_order_acquire))
         return;
     for (uint32_t i = 0; i < paramCount; ++i)
@@ -387,23 +401,19 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         {
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
 #ifdef NECRONOMICON_SP16
-            if (e->type == CLAP_EVENT_NOTE_CHOKE && n->key < 0 && n->note_id < 0) // a global wildcard choke: every sound off
-                p.engine.panic();
-            else if (e->type == CLAP_EVENT_NOTE_OFF && n->key < 0 && n->note_id < 0) // key -1, note_id -1: every note off
-                p.engine.allNotesOff();
-            else if (e->type == CLAP_EVENT_NOTE_CHOKE && n->key < 0)
-                p.engine.choke (-1, n->note_id);
-            else if (e->type == CLAP_EVENT_NOTE_OFF && n->key < 0)
-                p.engine.noteOff (-1, n->note_id);
-            else if (n->key >= 0 && n->key < 128)
+            if (n->port_index > 0 || n->channel > 15 || n->key >= 128) break;
+            const bool all = n->key < 0 && n->note_id < 0 && n->channel < 0;
+            if (e->type == CLAP_EVENT_NOTE_ON)
             {
-                if (e->type == CLAP_EVENT_NOTE_ON)
-                    p.engine.noteOn (n->key, n->note_id);
-                else if (e->type == CLAP_EVENT_NOTE_CHOKE)
-                    p.engine.choke (n->key, n->note_id);
-                else
-                    p.engine.noteOff (n->key, n->note_id);
+                if (n->key >= 0 && n->channel >= 0) p.engine.noteOn (n->key, n->note_id, n->channel);
             }
+            else if (e->type == CLAP_EVENT_NOTE_CHOKE)
+            {
+                if (all) p.engine.panic();
+                else p.engine.choke (n->key, n->note_id, n->channel);
+            }
+            else if (all) p.engine.allNotesOff();
+            else p.engine.noteOff (n->key, n->note_id, n->channel);
 #else
             if (e->type == CLAP_EVENT_NOTE_CHOKE && n->key < 0) // a wildcard choke: every sound off
                 p.engine.panic();
@@ -425,6 +435,20 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
         {
             const auto* m = reinterpret_cast<const clap_event_midi*> (e);
             const int status = m->data[0] & 0xf0, key = m->data[1] & 0x7f;
+#ifdef NECRONOMICON_SP16
+            if (m->port_index != 0) break;
+            const int channel = m->data[0] & 15;
+            if (status == 0x90 && (m->data[2] & 0x7f) > 0)
+                p.engine.noteOn (key, -1, channel);
+            else if (status == 0x80 || status == 0x90)
+                p.engine.noteOff (key, -1, channel);
+            // DriftOS sends a single wildcard on Stop, even if the input
+            // keyboard used more than one MIDI channel (sp16plugins 4.5).
+            else if (status == 0xb0 && m->data[2] == 0 && key == 120)
+                p.engine.panic();
+            else if (status == 0xb0 && m->data[2] == 0 && key == 123)
+                p.engine.allNotesOff();
+#else
             if (status == 0x90 && (m->data[2] & 0x7f) > 0)
                 p.engine.noteOn (key);
             else if (status == 0x80 || status == 0x90)
@@ -433,6 +457,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 p.engine.panic();
             else if (status == 0xb0 && key == 123) // all notes off
                 p.engine.allNotesOff();
+#endif
             break;
         }
         default: break;
@@ -537,6 +562,7 @@ void setAll (Plugin& p, const float* values)
     p.edits.generation.fetch_add (1, std::memory_order_release);
     const bool wake = p.edits.open;
     finishEdit (p, false, false);
+    p.editor.recall();
 #endif
     p.generation.fetch_add (1, std::memory_order_release);
     p.outgoing.fetch_and (buttonBits, std::memory_order_acq_rel); // the page's edits give way; a release still waits
@@ -709,6 +735,9 @@ void pluginDeactivate (const clap_plugin* plugin)
     // Screen values queued before deactivation must not land over a host value flushed while inactive:
     // void them like a load does (gesture brackets still send, so the host's gesture still closes).
     p.edits.generation.fetch_add (1, std::memory_order_release);
+    // The audio thread might never have taken the final drag. Resync the
+    // latest values on activation, including any subsequent inactive writes.
+    p.mainChanged.store (true, std::memory_order_release);
     // No resend: tellHost is also the buttons' release path, and deactivate must not invent reports the
     // host never refused (testInactiveButtonRelease counts them exactly). The host already holds the
     // flushed value; dropping the stale page value is enough for the copies to agree.

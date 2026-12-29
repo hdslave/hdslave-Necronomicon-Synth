@@ -51,19 +51,59 @@ constexpr int firstPage (int tab)
 }
 constexpr int bankCount (int tab) { return firstPage (tab + 1) - firstPage (tab); }
 
-// A card's caption: short enough for 13 px Barlow in 112 pixels.
-inline constexpr const char* shortNames[I::count] = {
-    "VCO 1 FREQ", "VCO 1 WAVE", "VCO 1 SUB 1", "VCO 1 SUB 2", "VCO 2 FREQ", "VCO 2 WAVE", "VCO 2 SUB 1", "VCO 2 SUB 2",
-    "VCO 1 LEVEL", "V1 SUB 1 LEVEL", "V1 SUB 2 LEVEL", "VCO 2 LEVEL", "V2 SUB 1 LEVEL", "V2 SUB 2 LEVEL",
-    "CUTOFF", "RESONANCE", "VCF EG AMT", "VCF ATTACK", "VCF DECAY", "VCA ATTACK", "VCA DECAY", "EG MODE", "VOLUME",
-    "QUANTIZE", "SEQ OCT",
-    "SEQ 1 STEP 1", "SEQ 1 STEP 2", "SEQ 1 STEP 3", "SEQ 1 STEP 4", "SEQ 2 STEP 1", "SEQ 2 STEP 2", "SEQ 2 STEP 3", "SEQ 2 STEP 4",
-    "SEQ 1 > OSC 1", "SEQ 1 > SUB 1", "SEQ 1 > SUB 2", "SEQ 2 > OSC 2", "SEQ 2 > SUB 1", "SEQ 2 > SUB 2",
-    "RHYTHM 1", "RHYTHM 2", "RHYTHM 3", "RHYTHM 4",
-    "R1 > SEQ 1", "R2 > SEQ 1", "R3 > SEQ 1", "R4 > SEQ 1",
-    "R1 > SEQ 2", "R2 > SEQ 2", "R3 > SEQ 2", "R4 > SEQ 2",
-    "LOGIC", "CLOCK DIV", "RUN", "RESET", "NEXT", "TRIGGER", "FINE TUNE",
+// Each encoder strip names the target above its value. Leave space for K1-K6.
+inline constexpr const char* shortNames[] = {
+    "VCO 1 pitch", "VCO 1 wave", "V1 sub1 ratio", "V1 sub2 ratio",
+    "VCO 2 pitch", "VCO 2 wave", "V2 sub1 ratio", "V2 sub2 ratio",
+    "VCO 1 level", "V1 sub 1 vol", "V1 sub 2 vol", "VCO 2 level", "V2 sub 1 vol", "V2 sub 2 vol",
+    "Cutoff", "Resonance", "Filter depth", "Filter attack", "Filter decay",
+    "Amp attack", "Amp decay", "Envelope", "Volume", "Pitch scale", "Octaves",
+    "Seq 1 step 1", "Seq 1 step 2", "Seq 1 step 3", "Seq 1 step 4",
+    "Seq 2 step 1", "Seq 2 step 2", "Seq 2 step 3", "Seq 2 step 4",
+    "Seq1 to osc", "Seq1 to sub1", "Seq1 to sub2", "Seq2 to osc", "Seq2 to sub1", "Seq2 to sub2",
+    "R1 divisor", "R2 divisor", "R3 divisor", "R4 divisor",
+    "R1 to Seq 1", "R2 to Seq 1", "R3 to Seq 1", "R4 to Seq 1",
+    "R1 to Seq 2", "R2 to Seq 2", "R3 to Seq 2", "R4 to Seq 2",
+    "Pulse logic", "Clock rate", "Run", "Reset", "Next step", "Trigger", "Fine tune",
 };
+static_assert (std::size (shortNames) == I::count);
+
+// Plain-language second line while holding a control or turning its encoder.
+inline const char* purpose (uint32_t id, bool on)
+{
+    if (id >= I::rhythm1Seq1 && id <= I::rhythm4Seq2)
+        return on ? "This wheel advances the row" : "This wheel has no effect here";
+    if (id >= I::rhythm1 && id <= I::rhythm4) return "Clock ticks between pulses";
+    if (id >= I::seq1Osc && id <= I::seq2Sub2)
+        return on ? "Steps change this pitch" : "Steps leave this pitch alone";
+    if (id >= I::seq1Step1 && id <= I::seq2Step4) return "Step pitch in semitones";
+    if (id >= I::vco1Level && id <= I::vco2Sub2Level) return "Mix this voice into the output";
+    switch (id)
+    {
+        case I::vco1Freq: case I::vco2Freq: return "Tune the oscillator and its subs";
+        case I::vco1Wave: case I::vco2Wave: return "Choose the oscillator shape";
+        case I::vco1Sub1: case I::vco1Sub2: case I::vco2Sub1: case I::vco2Sub2: return "Divide the oscillator frequency";
+        case I::cutoff: return "Lower to soften the highs";
+        case I::resonance: return "Emphasize the cutoff frequency";
+        case I::vcfEgAmt: return "Envelope sweep of the cutoff";
+        case I::vcfAttack: return "Time for the filter sweep to rise";
+        case I::vcfDecay: return "Time for the filter sweep to fall";
+        case I::vcaAttack: return "Time to reach peak volume";
+        case I::vcaDecay: return "Time for the sound to fade";
+        case I::egMode: return "How the envelopes trigger";
+        case I::volume: return "Set overall output level";
+        case I::quantize: return "Snap step pitches to a scale";
+        case I::seqOct: return "Pitch range for both rows";
+        case I::rhythmLogic: return on ? "One pulse only per clock tick" : "Any pulse advances the row";
+        case I::clockDiv: return "Set the clock for all four wheels";
+        case I::run: return "Start or stop the sequencers";
+        case I::reset: return "Return both rows to step one";
+        case I::next: return "Advance both rows by one step";
+        case I::trigger: return "Fire both envelopes";
+        case I::fineTune: return "Tune both oscillators in cents";
+        default: return "";
+    }
+}
 
 // The parameters each rhythm generator, VCO and sequencer panel shows (and edits).
 constexpr uint32_t rhythmId (int g, int knob) // knob 0: the divisor, 1: to Seq 1, 2: to Seq 2
@@ -79,22 +119,40 @@ constexpr uint32_t waveId (int v) { return v ? I::vco2Wave : I::vco1Wave; }
 constexpr uint32_t stepId (int s, int n) { return I::seq1Step1 + uint32_t (4 * s + n); }
 constexpr uint32_t routeId (int s, int target) { return I::seq1Osc + uint32_t (3 * s + target); } // Osc, Sub 1, Sub 2
 
-// Regions: each is repainted whole when anything it shows changes, and reported as one dirty rectangle.
-enum Region { rTitle, rStatus, rTabs, rWheel, rVco = rWheel + 4, rSeq = rVco + 2, rBanks = rSeq + 2, rCard, regionCount = rCard + 6 };
+// The rhythm paths stay in place when changing banks. VCO and Mix show the voices
+// in the same two rows, in place of the pitch traces. The host owns the knob readouts.
+constexpr unsigned historyShift = 48;
+constexpr uint64_t positionMask = (uint64_t (1) << historyShift) - 1;
+constexpr bool voices (int page) { return page >= 6 && page <= 9; }
+constexpr bool routes (int page) { return page >= 3 && page <= 5; }
+enum Region { rTitle, rTabs, rWheel, rLink = rWheel + 4, rSeq, rBanks = rSeq + 2, rStatus, rCard, regionCount = rCard + 6 };
 constexpr Rect regionRect (int r)
 {
-    if (r == rTitle) return { 0, 0, 256, 43 };
-    if (r == rStatus) return { 258, 0, 118, 43 };
-    if (r == rTabs) return { 380, 0, 400, 43 };
-    if (r < rVco) return { 4 + 80 * (r - rWheel), 44, 80, 114 };
-    if (r < rSeq) return { 332 + 224 * (r - rVco), 44, 220, 114 };
-    if (r < rBanks) return { 4, 160 + 62 * (r - rSeq), 320, 60 };
-    if (r == rBanks) return { 332, 160, 444, 22 };
-    return { 332 + 148 * ((r - rCard) % 3), 184 + 50 * ((r - rCard) / 3), 146, 48 };
+    if (r == rTitle) return { 0, 0, 258, 42 };
+    if (r == rTabs) return { 258, 0, 522, 42 };
+    if (r < rLink) return { 112 * (r - rWheel), 42, 112, 178 };
+    if (r == rLink) return { 448, 42, 28, 178 };
+    if (r < rBanks) return { 476, 42 + 89 * (r - rSeq), 304, 89 };
+    if (r == rBanks) return { 0, 220, 336, 36 };
+    if (r == rStatus) return { 336, 220, 444, 36 };
+    return { 130 * (r - rCard), 256, 130, 29 };
 }
-constexpr Rect tabRect (int t) { return { 382 + 66 * t, 5, 62, 32 }; }
-constexpr Rect bankRect (int i, int n) { return { 332 + i * 444 / n, 161, 444 / n - 4, 20 }; }
-constexpr Rect stepRect (int s, int n) { return { 72 + 62 * n, 163 + 62 * s, 60, 54 }; }
+constexpr Rect tabRect (int t) { return { 258 + 87 * t, 0, 87, 42 }; }
+constexpr Rect bankRect (int i) { return { 112 * i, 220, 112, 36 }; }
+constexpr int bankPage (int page, int i) { return firstPage (pages[page].tab) + i; }
+constexpr Rect sendRect (int g, int k) { return { 112 * g, 160 + 30 * k, 112, 30 }; }
+constexpr Rect routeRect (int s, int k) { return { 546 + 78 * k, 42 + 89 * s, 78, 32 }; }
+constexpr Rect stepRect (int s, int k, bool withRoutes = false)
+{
+    const int inset = withRoutes ? 32 : 0;
+    return { 544 + 59 * k, 42 + 89 * s + inset, 59, 89 - inset };
+}
+constexpr Rect vcoRect (int s, int k, bool level)
+{
+    return { 477 + 101 * k, 42 + 89 * s + (level ? 59 : 29), 101, 30 };
+}
+constexpr uint32_t transportIds[] = { I::run, I::trigger };
+constexpr Rect transportRect (int k) { return { 558 + 111 * k, 220, 111, 36 }; }
 
 // What a touch lands on. A param zone edits its parameter (drag; a tap steps a choice or presses a button); any
 // zone with a page selects that page as the finger lands.
@@ -116,32 +174,36 @@ inline int zones (int page, Zone* out)
     auto add = [&] (Rect r, ZoneKind kind, int index, uint32_t id, int selects) { out[n++] = { r, kind, index, id, selects }; };
     for (int t = 0; t < tabCount; ++t)
         add (tabRect (t), ZoneKind::tab, t, none, -1);
-    const int tab = pages[page].tab, banks = bankCount (tab);
-    for (int i = 0; i < banks; ++i)
-        add (bankRect (i, banks), ZoneKind::bank, firstPage (tab) + i, none, -1);
+    for (int i = 0; i < (bankCount (pages[page].tab) == 1 ? 0 : 3); ++i)
+        add (bankRect (i), ZoneKind::bank, bankPage (page, i), none, -1);
     for (int g = 0; g < 4; ++g)
     {
-        const int x = 4 + 80 * g;
-        add ({ x, 44, 80, 92 }, ZoneKind::param, -1, rhythmId (g, 0), g / 2);
-        add ({ x, 136, 40, 22 }, ZoneKind::param, -1, rhythmId (g, 1), g / 2);
-        add ({ x + 40, 136, 40, 22 }, ZoneKind::param, -1, rhythmId (g, 2), g / 2);
-    }
-    for (int v = 0; v < 2; ++v)
-    {
-        const int x = 332 + 224 * v;
-        add ({ x, 44, 120, 24 }, ZoneKind::select, -1, none, 6 + v);
-        add ({ x + 120, 44, 100, 24 }, ZoneKind::param, -1, waveId (v), 6 + v);
-        for (int c = 0; c < 3; ++c)
-        {
-            add ({ x + 3 + 71 * c, 68, 71, 68 }, ZoneKind::param, -1, vcoId (v, c, false), 6 + v);
-            add ({ x + 3 + 71 * c, 136, 71, 22 }, ZoneKind::param, -1, vcoId (v, c, true), 6 + v);
-        }
+        const Rect r = regionRect (rWheel + g);
+        add ({ r.x, r.y, r.w, sendRect (g, 0).y - r.y }, ZoneKind::param, -1, rhythmId (g, 0), g / 2);
+        for (int k = 0; k < 2; ++k)
+            add (sendRect (g, k), ZoneKind::param, -1, rhythmId (g, k + 1), g / 2);
     }
     for (int s = 0; s < 2; ++s)
     {
-        add ({ 4, 160 + 62 * s, 66, 60 }, ZoneKind::select, -1, none, 3 + s);
-        for (int k = 0; k < 4; ++k)
-            add ({ 70 + 62 * k, 160 + 62 * s, k < 3 ? 62 : 64, 60 }, ZoneKind::param, -1, stepId (s, k), 3 + s);
+        const Rect r = regionRect (rSeq + s);
+        add (transportRect (s), ZoneKind::param, -1, transportIds[s], -1);
+        if (voices (page))
+        {
+            add ({ r.x, r.y, 80, 29 }, ZoneKind::select, -1, none, 6 + s);
+            add ({ r.x + 80, r.y, 224, 29 }, ZoneKind::param, -1, waveId (s), 8);
+            for (int k = 0; k < 3; ++k)
+                for (bool level : { false, true })
+                    add (vcoRect (s, k, level), ZoneKind::param, -1, vcoId (s, k, level), level && page == 9 ? 9 : 6 + s);
+        }
+        else
+        {
+            add ({ r.x, r.y, 68, 89 }, ZoneKind::select, -1, none, 3 + s);
+            if (routes (page))
+                for (int k = 0; k < 3; ++k)
+                    add (routeRect (s, k), ZoneKind::param, -1, routeId (s, k), 5);
+            for (int k = 0; k < 4; ++k)
+                add (stepRect (s, k, routes (page)), ZoneKind::param, -1, stepId (s, k), 3 + s);
+        }
     }
     for (int i = 0; i < 6; ++i)
         add (regionRect (rCard + i), ZoneKind::param, i, pages[page].ids[i], -1);

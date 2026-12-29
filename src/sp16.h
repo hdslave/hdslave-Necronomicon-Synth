@@ -1,10 +1,9 @@
-// The SP-16 edition's page (NECRONOMICON_SP16 only): Necronomicon on the 780 x 285 canvas of the
-// org.sixteen.screen extension. The four rhythm generators turn their stained-glass wheels as on the MPC page, the
-// two VCOs show their subharmonics, the sequencers show their steps and the one playing, and six cards follow the
-// encoders' page. The page edits through Edits: gestures and values the audio side sends to the host.
+// Necronomicon on the 780 x 285 DriftOS canvas. Edits cross to the host through process or flush.
+// All artwork, visual feedback and damage tracking stay on the main thread.
 #pragma once
 
 #include "sp16_layout.h"
+#include "orbits.h"
 #include "liquid_art.h"
 
 #include <clap/clap.h>
@@ -20,7 +19,7 @@
 
 namespace necronomicon
 {
-// The unrouted wheels' colours go round once in four bars, as on the MPC page.
+// Preserve the existing four-bar clock for idle wheels.
 constexpr int paletteSubsteps = 8;
 constexpr int colorCycleSteps = int (std::size (art::driftPalette)) * paletteSubsteps;
 
@@ -132,8 +131,7 @@ public:
     uint32_t held = none;
     int direction = 0, originX = 0, originY = 0;
     float from = 0; // the value as the drag began
-    int flash = 0;        // a clock just struck: the wheels' current dots flare, smaller at each timer tick
-    bool animate = false; // the host gives timers: without them the dots do not flare
+    bool animate = false; // host timer available
 
     Editor()
     {
@@ -144,41 +142,71 @@ public:
         page = next;
         remembered[pages[next].tab] = next;
     }
-    bool moving() const { return flash > 0; }
+    void recall() { previousPage = -1; }
+    void linger (uint32_t id)
+    {
+        recent = id;
+        focusTicks = animate ? 45 : 0;
+    }
+    bool tick (uint64_t position)
+    {
+        const bool expired = focusTicks > 0 && --focusTicks == 0;
+        return expired || position != pos;
+    }
 
-    void open (int canvasW, int canvasH, uint64_t pos)
+    void open (int canvasW, int canvasH, uint64_t position)
     {
         w = canvasW;
         h = canvasH;
         if ((w != width || h != height) && ! big) big.reset (new (std::nothrow) uint32_t[size_t (width) * height]);
-        lastClocks = pos >> 4;
-        flash = 0;
+        pos = position;
+        previousPage = -1;
+        focusTicks = 0;
         for (auto& s : shown) s = 0; // a reopened page's surface is new: the first render paints whole
     }
     void close()
     {
-        flash = 0;
         down = false;
         held = none;
         for (auto& s : shown) s = 0;
     }
 
-    // The parameters the page shows now, one bit each by table row: a host's change to any other needs no paint.
+    // Use exactly the same dependencies for host notifications and incremental rendering.
+    template <typename F>
+    void forControls (int r, F add) const
+    {
+        if (r >= rWheel && r < rLink)
+            for (int k = 0; k < 3; ++k) add (rhythmId (r - rWheel, k));
+        else if (r >= rSeq && r < rBanks)
+        {
+            const int row = r - rSeq;
+            if (voices (page))
+            {
+                add (waveId (row));
+                for (int k = 0; k < 3; ++k)
+                    for (bool level : { false, true }) add (vcoId (row, k, level));
+            }
+            else
+            {
+                for (int k = 0; k < 4; ++k) add (stepId (row, k));
+                if (routes (page))
+                    for (int k = 0; k < 3; ++k) add (routeId (row, k));
+            }
+        }
+        else if (r == rStatus)
+            for (auto id : transportIds) add (id);
+        else if (r >= rCard)
+        {
+            const auto id = pages[page].ids[r - rCard];
+            add (id);
+            if (paramTable[paramIndex (id)].unit == Unit::step) add (I::seqOct);
+        }
+    }
     uint64_t visibleMask() const
     {
         uint64_t mask = 0;
-        auto add = [&] (uint32_t id) { mask |= uint64_t (1) << paramIndex (id); };
-        for (int g = 0; g < 4; ++g)
-            for (int k = 0; k < 3; ++k) add (rhythmId (g, k));
-        for (int v = 0; v < 2; ++v)
-        {
-            add (waveId (v));
-            for (int c = 0; c < 3; ++c) add (vcoId (v, c, false)), add (vcoId (v, c, true));
-        }
-        for (int s = 0; s < 2; ++s)
-            for (int k = 0; k < 4; ++k) add (stepId (s, k)), add (routeId (s, k % 3));
-        for (uint32_t id : { I::seqOct, I::clockDiv, I::rhythmLogic, I::run }) add (id);
-        for (uint32_t id : pages[page].ids) add (id);
+        for (int r = 0; r < regionCount; ++r)
+            forControls (r, [&] (uint32_t id) { mask |= uint64_t (1) << paramIndex (id); });
         return mask;
     }
 
@@ -187,11 +215,24 @@ public:
     uint32_t render (const sixteen_screen_surface_t& s, bool force, sixteen_screen_rect_t* rects, uint32_t maxRects,
                      const std::atomic<float>* values, uint64_t position, int colors)
     {
-        for (uint32_t i = 0; i < paramCount; ++i) v[paramTable[i].id] = values[i].load (std::memory_order_relaxed);
+        // One changed value on this bank can be a knob turn or automation. A bank switch or a
+        // multi-control recall should never light an arbitrary target. A finger always takes priority.
+        uint32_t moved = none;
+        int changes = 0;
+        for (uint32_t i = 0; i < paramCount; ++i)
+        {
+            const auto id = paramTable[i].id;
+            const float value = values[i].load (std::memory_order_relaxed);
+            if (v[id] != value && paramTable[i].kind != Kind::button)
+                for (auto control : pages[page].ids)
+                    if (control == id) { moved = id; ++changes; break; }
+            v[id] = value;
+        }
+        if (! animate || previousPage != page || held != none || changes > 1) focusTicks = 0;
+        else if (changes == 1) linger (moved);
+        previousPage = page;
         pos = position;
         colorStep = colors;
-        if ((pos >> 4) != lastClocks && animate) flash = 2;
-        lastClocks = pos >> 4;
 
         const bool direct = s.width == width && s.height == height;
         if (! direct && ! big)
@@ -203,20 +244,33 @@ public:
             return 1;
         }
         Canvas c (direct ? s.pixels : big.get(), width, height, direct ? s.stride : width);
-        if (force)
-        {
-            c.only ({ 0, 0, width, height });
-            background (c);
-        }
         Rect changed[regionCount];
         int count = 0;
         for (int r = 0; r < regionCount; ++r)
         {
             const uint64_t sig = signature (r);
-            if (! force && sig == shown[r]) continue;
+            const bool repaint = force || sig != shown[r];
+            if (r >= rWheel && r < rLink)
+            {
+                const int g = r - rWheel;
+                const uint64_t motion = (uint64_t (phase (g)) << 32) | (route (g) ? 0u : unsigned (colorStep));
+                const bool moved = motion != lastMotion[g];
+                lastMotion[g] = motion;
+                // Between hits only the opaque glass moves. Its corners already
+                // contain the unchanged metalwork from the last complete paint.
+                if (! repaint && moved)
+                {
+                    const auto dial = regionRect (r);
+                    const Rect lens { dial.x + 20, dial.y + 14, 72, 72 };
+                    c.only (lens);
+                    wheel (c, g, true);
+                    changed[count++] = lens;
+                }
+            }
+            if (! repaint) continue;
             shown[r] = sig;
             c.only (regionRect (r));
-            background (c);
+            c.box (0, 0, width, height, ink::bg);
             paint (c, r);
             changed[count++] = regionRect (r);
         }
@@ -249,9 +303,12 @@ public:
 
 private:
     std::unique_ptr<uint32_t[]> big;
-    uint64_t shown[regionCount] {};
-    uint64_t lastClocks = 0, pos = 0;
-    int colorStep = 0;
+    uint64_t shown[regionCount] {}, lastMotion[4] {};
+    uint64_t pos = 0;
+    int colorStep = 0, previousPage = -1, focusTicks = 0;
+    uint32_t recent = none;
+    uint32_t current() const { return held != none ? held : focusTicks > 0 ? recent : none; }
+    bool focused (uint32_t id) const { return current() == id; }
     float v[I::count] {};
 
     struct Hash
@@ -273,110 +330,148 @@ private:
     int divisor (int g) const { return std::clamp (int (v[rhythmId (g, 0)]), 1, 16); }
     int stepOn (int s) const { return int ((pos >> (2 * s)) & 3); }
 
-    // Everything a region shows: it is repainted when this changes.
     uint64_t signature (int r) const
     {
         Hash k;
         k.add (uint64_t (r));
-        auto hold = [&] (uint32_t id) { k.add (held == id ? 1 : 0); };
-        if (r == rStatus)
-            for (uint32_t id : { I::clockDiv, I::rhythmLogic, I::run }) k.value (v[id]);
+        forControls (r, [&] (uint32_t id) {
+            k.add (id);
+            k.value (v[id]);
+            k.add (focused (id));
+        });
+        if (r == rTitle)
+        {
+            const auto id = current();
+            k.add (id);
+            if (id != none)
+            {
+                k.add (page);
+                k.value (v[id]);
+                if (paramTable[paramIndex (id)].unit == Unit::step) k.value (v[I::seqOct]);
+            }
+        }
         else if (r == rTabs)
         {
-            k.add (uint64_t (page));
-            for (int t = 0; t < tabCount; ++t) k.add (uint64_t (remembered[t])); // each tab's lit dot
+            k.add (pages[page].tab);
+            for (int t = 0; t < tabCount; ++t) k.add (remembered[t]);
         }
-        else if (r >= rWheel && r < rVco)
+        else if (r >= rWheel && r < rLink)
         {
             const int g = r - rWheel;
-            for (int knob = 0; knob < 3; ++knob) k.value (v[rhythmId (g, knob)]), hold (rhythmId (g, knob));
-            k.add (uint64_t (page == g / 2));
-            k.add ((pos >> 4) % uint64_t (divisor (g)));
-            k.add (uint64_t (flash));
-            if (! route (g)) k.add (uint64_t (colorStep));
-        }
-        else if (r >= rVco && r < rSeq)
-        {
-            const int n = r - rVco;
-            k.value (v[waveId (n)]), hold (waveId (n));
-            for (int c = 0; c < 3; ++c)
-                for (bool level : { false, true }) k.value (v[vcoId (n, c, level)]), hold (vcoId (n, c, level));
-            k.add (uint64_t (page == 6 + n));
+            k.add (page == g / 2);
+            const unsigned hits = history (g);
+            k.add (hits);
+            if (hits) k.value (v[I::clockDiv]);
+            // The route jewel changes only during the first tick after a hit.
+            if (hits & 3) k.add (std::min (4096u, phase (g) % (4096u * divisor (g))));
         }
         else if (r >= rSeq && r < rBanks)
         {
-            const int s = r - rSeq;
-            for (int n = 0; n < 4; ++n) k.value (v[stepId (s, n)]), hold (stepId (s, n));
-            for (int t = 0; t < 3; ++t) k.value (v[routeId (s, t)]);
-            k.value (v[I::seqOct]);
-            k.add (uint64_t (stepOn (s)));
-            k.add (uint64_t (page == 3 + s));
+            k.add (page);
+            if (! voices (page)) k.add (stepOn (r - rSeq));
         }
-        else if (r == rBanks)
-            k.add (uint64_t (page));
-        else if (r >= rCard)
-        {
-            const uint32_t id = pages[page].ids[r - rCard];
-            k.add (id);
-            k.value (v[id]);
-            k.value (v[I::seqOct]);
-            hold (id);
-        }
+        else if (r >= rBanks) k.add (page);
         return k.h;
-    }
-
-    static void background (Canvas& c)
-    {
-        c.box (0, 0, width, height, ink::bg);
-        c.box (4, 42, width - 8, 1, ink::rim);
-    }
-
-    // A cut-corner chip with centred 13 px text.
-    static void chip (Canvas& c, Rect r, const char* text, bool on, bool touched)
-    {
-        c.plate (r.x, r.y, r.w, r.h, on ? ink::lilac : ink::plateOff, touched ? ink::amber : on ? ink::paper : ink::rimSoft);
-        c.center (r.x, r.y + (r.h - 9) / 2, r.w, text, on ? ink::bg : ink::label, Label);
     }
 
     void paint (Canvas& c, int r) const
     {
-        if (r == rTitle) c.print (6, 4, art::titlePrint, 247, 247, 36);
-        else if (r == rStatus) status (c);
+        if (r == rTitle)
+        {
+            const uint32_t id = current();
+            if (id == none)
+            {
+                c.print (5, 2, art::titlePrint, 247, 247, 36);
+                c.print (0, 40, art::seam, 320, 258, 2);
+                return;
+            }
+            int slot = 0;
+            while (slot < 6 && pages[page].ids[slot] != id) ++slot;
+            const auto& info = paramTable[paramIndex (id)];
+            char text[48];
+            formatParam (info, v[id], text, sizeof text, stepOctaves (v[I::seqOct]));
+            c.box (0, 0, 258, 41, ink::panel);
+            c.box (0, 40, 258, 1, ink::edge);
+            if (slot < 6)
+            {
+                const char number[] = { 'K', char ('1' + slot), 0 };
+                c.text (8, 5, number, ink::silver, Control);
+            }
+            c.text (slot < 6 ? 35 : 8, 5, shortNames[id], ink::paper, Control);
+            if (info.kind != Kind::button) c.right (249, 5, text, ink::silver, Control);
+            c.text (8, 23, purpose (id, v[id] > .5f), ink::paper, Control);
+        }
         else if (r == rTabs) tabs (c);
-        else if (r < rVco) wheel (c, r - rWheel);
-        else if (r < rSeq) vco (c, r - rVco);
-        else if (r < rBanks) sequencer (c, r - rSeq);
+        else if (r < rLink) wheel (c, r - rWheel);
+        else if (r == rLink) paths (c);
+        else if (r < rBanks)
+        {
+            if (voices (page)) oscillator (c, r - rSeq);
+            else sequencer (c, r - rSeq);
+        }
         else if (r == rBanks) banks (c);
+        else if (r == rStatus) status (c);
         else card (c, r - rCard);
     }
 
-    void status (Canvas& c) const
+    static void diamond (Canvas& c, int x, int y, int size, Ink color)
     {
-        const bool running = v[I::run] >= 0.5f;
-        c.text (262, 8, "CLOCK", ink::muted);
-        c.right (372, 7, clockDivChoices[int (v[I::clockDiv])], ink::paper, Control);
-        c.text (262, 26, v[I::rhythmLogic] >= 0.5f ? "LOGIC XOR" : "LOGIC OR", ink::soft);
-        c.right (372, 26, running ? "RUN" : "STOP", running ? ink::amber : ink::muted);
+        for (int i = -size; i <= size; ++i)
+        {
+            const int d = size - std::abs (i);
+            c.box (x - d, y + i, 2 * d + 1, 1, color);
+        }
+    }
+
+    // Hand-lettered capitals for the fixed legends. Keep dynamic values in the host-size sans face.
+    static void legend (Canvas& c, int cx, int top, const unsigned char* mask, Ink color)
+    {
+        for (int y = 0; y < 17; ++y)
+            for (int x = 0; x < 87; ++x, ++mask)
+                if (*mask) c.blend (cx - 43 + x, top + y, color, *mask);
+    }
+
+    static void jewel (Canvas& c, int x, int y, Ink color)
+    {
+        diamond (c, x, y, 5, ink::shadow);
+        diamond (c, x, y, 4, ink::silver);
+        diamond (c, x, y, 3, mix (ink::bg, color, 115));
+        diamond (c, x, y - 1, 2, color);
+        c.dot (x - 1, y - 1, ink::paper);
     }
 
     void tabs (Canvas& c) const
     {
-        const int current = pages[page].tab;
         for (int t = 0; t < tabCount; ++t)
         {
             const Rect r = tabRect (t);
-            const bool on = t == current;
-            c.plate (r.x, r.y, r.w, r.h, on ? ink::lilac : ink::card, on ? ink::paper : ink::rimSoft);
-            c.center (r.x, r.y + 7, r.w, tabNames[t], on ? ink::bg : ink::label);
-            const int n = bankCount (t);
-            if (n < 2) continue;
-            const int left = r.x + (r.w - (12 * n - 4)) / 2;
-            for (int i = 0; i < n; ++i)
-            {
-                const bool lit = firstPage (t) + i == remembered[t];
-                const Ink dot = on ? (lit ? ink::bg : mix (ink::lilac, ink::bg, 80)) : (lit ? ink::label : ink::dim);
-                c.box (left + 12 * i, r.y + 23, 8, 2, dot);
-            }
+            const bool selected = t == pages[page].tab;
+            c.print (r.x, r.y, selected ? orbits::selectedTab : orbits::tab, 87, r.w, r.h);
+            legend (c, r.x + 43, 13, orbits::legends + t * 87 * 17, selected ? ink::bg : ink::silver);
+            if (selected) diamond (c, r.x + 43, 6, 3, ink::bg);
+            if (bankCount (t) > 1)
+                for (int i = 0; i < 3; ++i)
+                    diamond (c, r.x + 34 + i * 9, 32, remembered[t] == firstPage (t) + i ? 2 : 1,
+                             remembered[t] == firstPage (t) + i ? (selected ? ink::bg : ink::paper) : ink::edge);
+            else c.box (r.x + 32, 32, 23, 1, selected ? ink::bg : ink::edge);
+        }
+    }
+
+    static void socket (Canvas& c, int x, int y, Ink accent, bool on, unsigned flash)
+    {
+        c.print (x - 12, y - 12, on ? orbits::socketOn : orbits::socket, 25, 25, 25);
+        if (on)
+        {
+            diamond (c, x, y, 9, mix (ink::bg, accent, 120));
+            diamond (c, x, y, 7, accent);
+            diamond (c, x, y + 2, 5, mix (ink::bg, accent, 166));
+            diamond (c, x, y - 2, 3, mix (accent, ink::paper, 140));
+            if (flash) diamond (c, x, y, 8, mix (accent, 0xffffffff, flash));
+        }
+        else
+        {
+            diamond (c, x, y, 5, ink::edge);
+            diamond (c, x, y, 4, ink::bg);
         }
     }
 
@@ -395,18 +490,89 @@ private:
         }
     }
 
-    // A rhythm generator: the MPC page's wheel (the deck's silver ring and the stained-glass lens that turns with
-    // the divisor), its count, and two chips routing it to the sequencers.
-    void wheel (Canvas& c, int g) const
-    {
-        const Rect r = regionRect (rWheel + g);
-        const int column = g * 80 * 3;
-        c.print (r.x, r.y, art::rhythmDeck + column, 320, 80, 110);
-        c.box (r.x, r.y + 110, r.w, r.h - 110, 0xff130c26);
-        const uint32_t div = rhythmId (g, 0);
-        const bool chosen = page == g / 2, editing = held == div;
-        if (chosen || editing) c.print (r.x, r.y + 78, (editing ? art::editPlate : art::focusPlate) + column, 320, 80, 14);
+    // A /d wheel has d legs and pulses every d clock ticks. Turn by one leg per pulse.
+    // The sequencer snapshot carries 4096 subdivisions per tick above the four step bits.
+    static unsigned turnLength (int d) { return 4096u * d * d; }
+    unsigned phase (int g) const { return unsigned (((pos & positionMask) >> 4) % turnLength (divisor (g))); }
 
+    unsigned history (int g) const { return unsigned (pos >> (historyShift + 4 * g)) & 15; }
+
+    // Each wave starts at the passing leg, then travels independently of rotation.
+    // Compute a signed blend once per distance. Each moving pixel supplies
+    // its own colours from the same heat palette as the unlit glass.
+    struct Ripple
+    {
+        int16_t bands[256] {}; // positive crest, negative wake
+
+        void add (unsigned sent, unsigned age, unsigned duration)
+        {
+            if (! sent || age >= duration) return;
+            const float t = float (age) / float (duration);
+            // The last glass pixel is 57 px from the source. Send both soft
+            // bands past that edge so neither is cut off at the next crossing.
+            const float radius = 3.f + 79.f * t * (1.12f - .12f * t);
+            const float fade = 1.f - .24f * t * t;
+            // Blend the soft edges where the wider crest meets the wake.
+            // Both peaks keep their original strength and distance apart.
+            constexpr float crestWidth = 10.f, wakeWidth = 9.f, spacing = 16.f; // half-widths and spacing in pixels
+            auto profile = [] (float u) {
+                const float w = std::max (0.f, 1.f - u*u);
+                return w*w;
+            };
+            const int first = std::max (0, int (4 * (radius - spacing - wakeWidth)));
+            const int last = std::min (228, int (4 * (radius + crestWidth)));
+            for (int i = first; i <= last; ++i)
+            {
+                const float offset = .25f * i - radius;
+                const float crest = profile (offset / crestWidth);
+                const float wake = profile ((offset + spacing) / wakeWidth);
+                bands[i] = int16_t (std::lround ((187.f * crest - 144.f * wake) * fade));
+            }
+        }
+    };
+
+    // Rotate the whole temperature field beneath the fixed mark at twelve. Interpolate heat
+    // before applying the palette so the narrow colour bands stay saturated. Pixel centres
+    // are half a pixel off the axis. The fixed-point row increments need no per-pixel trig.
+    static void glass (Canvas& c, int x, int y, int d, unsigned angle, const Ink* palette, const Ripple& wave)
+    {
+        const float a = float (angle) * 6.28318530718f / float (turnLength (d));
+        const int co = int (std::lround (4096 * (56.f / 72.f) * std::cos (a)));
+        const int sn = int (std::lround (4096 * (56.f / 72.f) * std::sin (a)));
+        constexpr int mid = 55 * 2048;
+        const auto* heat = art::lens + d * (d - 1) / 2 * 56 * 56;
+        for (int j = 0; j < 72; ++j)
+        {
+            const int start = orbits::inset[j];
+            int u = mid + ((2 * start - 71) * co + (2 * j - 71) * sn) / 2;
+            int v = mid + ((2 * j - 71) * co - (2 * start - 71) * sn) / 2;
+            for (int i = start; i < 72 - start; ++i, u += co, v -= sn)
+            {
+                const int sx = std::clamp (u, 0, 55 * 4096 - 1);
+                const int sy = std::clamp (v, 0, 55 * 4096 - 1);
+                const int fx = (sx >> 4) & 255, fy = (sy >> 4) & 255;
+                const auto* p = heat + (sy >> 12) * 56 + (sx >> 12);
+                const int top = p[0] * (256 - fx) + p[1] * fx;
+                const int bottom = p[56] * (256 - fx) + p[57] * fx;
+                const int index = (top * (256 - fy) + bottom * fy + 32768) >> 16;
+                Ink color = palette[std::max (index, 1)];
+                const int band = wave.bands[orbits::radius[j * 72 + i]];
+                if (band)
+                {
+                    const int target = band > 0 ? orbits::crest[index] : orbits::wake[index];
+                    color = mix (color, palette[target], unsigned (std::abs (band)));
+                }
+                c.dot (x - 36 + i, y - 36 + j, color);
+            }
+        }
+    }
+
+    void wheel (Canvas& c, int g, bool glassOnly = false) const
+    {
+        const auto r = regionRect (rWheel + g);
+        const int x = r.x + 56, y = r.y + 50;
+        if (! glassOnly) c.print (r.x, r.y, orbits::dial + 3 * r.x, 448, 112, 97);
+        const int d = divisor (g);
         Ink shifted[256];
         const Ink* palette = art::stainedPalette;
         if (! route (g))
@@ -414,175 +580,245 @@ private:
             shiftPalette (shifted, colorStep + 11 * g);
             palette = shifted;
         }
-        const int d = divisor (g), phase = int ((pos >> 4) % uint64_t (d));
-        const int cx = r.x + 43 - 2 * g, cy = r.y + 48;
-        constexpr int size = 56;
-        const auto* lens = art::lens + (d * (d - 1) / 2 + phase) * size * size;
-        for (int y = 0; y < size; ++y)
-            for (int x = 0; x < size; ++x, ++lens)
-                if (*lens) c.dot (cx - size / 2 + x, cy - size / 2 + y, palette[*lens]);
-        for (int n = 0; n < d; ++n)
+        const unsigned angle = phase (g);
+        const unsigned period = d * 4096u;
+        const unsigned age = angle % period;
+        const unsigned recent = history (g);
+        // One beat at most, with room for a second wave on quick repeats.
+        const unsigned beat = unsigned (4096.0 / clockDivBeats[int (v[I::clockDiv])] + .5);
+        const unsigned duration = std::min (beat, 2 * period);
+        Ripple wave;
+        wave.add (recent >> 2, age + period, duration);
+        wave.add (recent & 3, age, duration);
+        glass (c, x, y, d, angle, palette, wave);
+        diamond (c, x, y - 38, 3, ink::paper);
+        if (glassOnly) return;
+
+        // The routing jewel belongs only to the tick that triggered the step.
+        const unsigned sent = age < 4096 ? recent & 3 : 0;
+        const unsigned fraction = age & 4095;
+        const unsigned remain = 4096 - fraction;
+        // Smoothstep decay leaves the hit bright for the first few display frames.
+        const unsigned power = sent ? ((remain * remain >> 16) * (4096 + 2 * fraction) >> 12) : 0;
+        const bool selected = page == g / 2;
+        char value[24];
+        std::snprintf (value, sizeof value, "R%d   /%d", g + 1, d);
+        const bool editing = focused (rhythmId (g, 0));
+        const auto* plate = editing ? orbits::editDivisor : selected ? orbits::selectedDivisor : orbits::divisor;
+        c.print (r.x, 139, plate, 112, 112, 21);
+        c.center (r.x, 144, r.w, value, editing || selected ? ink::bg : ink::paper, Control);
+        for (int s = 0; s < 2; ++s)
         {
-            const double a = n * 6.283185307179586 / d;
-            const int x = cx + int (std::lround (26.1 * std::sin (a))), y = cy - int (std::lround (26.1 * std::cos (a)));
-            if (n == phase)
-            {
-                const int length = 3 + flash;
-                c.box (x - length, y, 2 * length + 1, 1, ink::paper);
-                c.box (x, y - length, 1, 2 * length + 1, ink::paper);
-                c.box (x - 1, y - 1, 3, 3, ink::paper);
-            }
-            else c.box (x - 1, y, 2, 1, ink::glint);
-        }
-        char text[24];
-        std::snprintf (text, sizeof text, "R%d  /%d", g + 1, d);
-        c.center (cx - 40, r.y + 81, 80, text, chosen || editing ? ink::bg : ink::paper);
-        for (int k = 0; k < 2; ++k)
-        {
-            const uint32_t id = rhythmId (g, k + 1);
-            const bool on = v[id] >= 0.5f, touched = held == id;
-            const Rect plate { r.x + 10 + 35 * k - 2 * g, r.y + 93, 31, 12 };
-            c.plate (plate.x, plate.y, plate.w, plate.h, on ? ink::amber : ink::plateOff,
-                     touched ? ink::lilac : on ? ink::amberEdge : ink::rimSoft, 2);
-            c.center (plate.x, plate.y + 2, plate.w, k ? "S2" : "S1", on ? ink::bg : ink::muted);
+            const auto id = rhythmId (g, s + 1);
+            const int cy = sendRect (g, s).y + 15;
+            const Ink accent = ink::lane[s];
+            const int left = g ? r.x : r.x + 10;
+            c.box (left, cy, r.x + r.w - left, 1, mix (ink::bg, accent, 142));
+            if (! g) diamond (c, left, cy, 2, accent);
+            socket (c, x, cy, accent, v[id] > .5f, sent & (1u << s) ? power : 0);
+            if (focused (id)) c.frame (x - 21, cy - 14, 43, 29, ink::paper);
         }
     }
 
-    // One cycle shape a column of the VCO panel plays: the VCO and its subs square, the VCO a pulse and its subs
-    // sawtooth, or all sawtooth (the three WAVE positions), `cycles` of them across.
-    static void trace (Canvas& c, int x, int y, float cycles, int wave, bool sub, Ink color)
+    static void paths (Canvas& c)
     {
-        auto at = [&] (int i) {
-            const float t = i * cycles / 60.0f, phase = t - std::floor (t);
-            if (wave == 0 || (wave == 1 && ! sub)) return (phase < (wave == 0 ? 0.5f : 0.3f)) ? -6.0f : 6.0f;
-            return 6.0f - 12.0f * phase;
-        };
-        for (int i = 0; i < 60; ++i) c.line (float (x + i), y + at (i), float (x + i + 1), y + at (i + 1), 1.2f, color);
-    }
-
-    // A VCO: its frequency and wave, its two subharmonics (divisor and pitch), the three levels.
-    void vco (Canvas& c, int n) const
-    {
-        const Rect r = regionRect (rVco + n);
-        const bool chosen = page == 6 + n;
-        c.plate (r.x, r.y, r.w, r.h, ink::panel, chosen ? ink::glint : ink::rim, 5);
-        char text[48];
-        std::snprintf (text, sizeof text, "VCO %d", n + 1);
-        c.text (r.x + 10, r.y + 6, text, chosen ? ink::lilac : ink::paper, Control);
-        const int wave = std::clamp (int (v[waveId (n)]), 0, 2);
-        c.plate (r.x + 122, r.y + 4, 92, 18, ink::card, held == waveId (n) ? ink::amber : ink::rimSoft, 3);
-        c.center (r.x + 122, r.y + 8, 92, waveNames[wave], ink::label);
-        const float hz = vcoHz (v[vcoId (n, 0, false)]);
-        for (int col = 0; col < 3; ++col)
+        for (int s = 0; s < 2; ++s)
         {
-            const int x = r.x + 7 + 71 * col;
-            const uint32_t pitch = vcoId (n, col, false), level = vcoId (n, col, true);
-            c.text (x, r.y + 28, col == 0 ? "OSC" : col == 1 ? "SUB 1" : "SUB 2", ink::muted);
-            char big[24], small[24];
-            const int div = col ? std::clamp (int (v[pitch]), 1, 16) : 1;
-            if (col == 0)
-            {
-                std::snprintf (big, sizeof big, hz < 1000.0f ? "%.1f" : "%.0f", hz);
-                std::snprintf (small, sizeof small, "Hz");
-            }
-            else
-            {
-                const float f = hz / float (div);
-                std::snprintf (big, sizeof big, "1/%d", div);
-                if (f < 1000.0f) std::snprintf (small, sizeof small, "%.1f Hz", f);
-                else std::snprintf (small, sizeof small, "%.2f kHz", f / 1000.0f);
-            }
-            c.text (x, r.y + 42, big, held == pitch ? ink::amber : ink::paper, Value);
-            c.text (x, r.y + 62, small, ink::muted);
-            const float amount = v[level];
-            trace (c, x, r.y + 83, 4.0f / float (div), wave, col != 0, mix (ink::dim, ink::glint, 64 + unsigned (192.0f * amount)));
-            const bool touched = held == level;
-            c.box (x, r.y + 98, 40, 4, ink::track);
-            c.box (x, r.y + 98, int (std::lround (40.0f * amount)), 4, touched ? ink::amber : ink::lilac);
-            std::snprintf (text, sizeof text, "%d", int (std::lround (amount * 100.0f)));
-            c.right (x + 62, r.y + 95, text, touched ? ink::amber : ink::label);
+            const int start = sendRect (3, s).y + 15, end = regionRect (rSeq + s).y + 44;
+            const int x = 453 + s * 10;
+            const Ink line = mix (ink::bg, ink::lane[s], 168);
+            c.box (448, start, x - 448 - 2, 1, line);
+            c.line (x - 3, start, x, start - 3, 1, line);
+            c.box (x, end + 3, 1, start - end - 5, line);
+            c.line (x, end + 3, x + 3, end, 1, line);
+            c.box (x + 3, end, 472 - x, 1, line);
+            for (int j = 0; j < 5; ++j) c.box (470 + j, end - 4 + j, 1, 9 - 2*j, ink::lane[s]);
         }
     }
 
-    // A sequencer: where it is routed, its four steps in semitones with a bipolar bar, the playing step lit.
     void sequencer (Canvas& c, int s) const
     {
         const Rect r = regionRect (rSeq + s);
-        const bool chosen = page == 3 + s;
-        c.plate (r.x, r.y, r.w, r.h, ink::panel, chosen ? ink::glint : ink::rim, 5);
-        c.text (r.x + 8, r.y + 9, s ? "SEQ 2" : "SEQ 1", chosen ? ink::lilac : ink::paper, Control);
-        constexpr const char* targets[] = { "OSC", "S1", "S2" };
-        constexpr int left[] = { 3, 30, 47 }, wide[] = { 25, 15, 15 };
-        for (int t = 0; t < 3; ++t)
+        const Ink accent = ink::lane[s];
+        c.print (r.x, r.y, orbits::casework, 304, 304, 89);
+        legend (c, r.x + 34, r.y + 36, s ? orbits::seqTwo : orbits::seqOne, accent);
+        if (page == 3 + s) c.box (r.x + 14, r.y + 56, 40, 2, accent);
+        if (routes (page))
         {
-            const bool on = v[routeId (s, t)] >= 0.5f;
-            c.plate (r.x + left[t], r.y + 34, wide[t], 14, on ? ink::amber : ink::plateOff, on ? ink::amberEdge : ink::rimSoft, 2);
-            c.center (r.x + left[t], r.y + 37, wide[t], targets[t], on ? ink::bg : ink::muted);
+            constexpr const char* names[] = { "OSC", "SUB 1", "SUB 2" };
+            for (int k = 0; k < 3; ++k)
+            {
+                const auto id = routeId (s, k);
+                const auto p = routeRect (s, k);
+                const bool on = v[id] > .5f;
+                c.plate (p.x + 3, p.y + 5, p.w - 7, 24, on ? accent : ink::panel,
+                         focused (id) ? ink::paper : on ? accent : ink::edge);
+                c.center (p.x, p.y + 11, p.w, names[k], on ? ink::bg : ink::label, Control);
+                if (focused (id)) c.frame (p.x + 1, p.y + 3, p.w - 3, 28, ink::paper);
+            }
         }
-        const float octaves = stepOctaves (v[I::seqOct]);
-        for (int n = 0; n < 4; ++n)
+
+        int previous = 0;
+        for (int k = 0; k < 4; ++k)
         {
-            const Rect cell = stepRect (s, n);
-            const uint32_t id = stepId (s, n);
-            const bool playing = stepOn (s) == n, touched = held == id;
-            c.plate (cell.x, cell.y, cell.w, cell.h, playing ? ink::amber : ink::plateOff,
-                     touched ? ink::lilac : playing ? ink::amberEdge : ink::rimSoft, 4);
-            const Ink text = playing ? ink::bg : ink::label;
-            const char number[] = { char ('1' + n), 0 };
-            c.text (cell.x + 6, cell.y + 5, number, text);
-            char value[16];
-            std::snprintf (value, sizeof value, "%+.1f", double (v[id] * octaves * 12.0f));
-            c.text (cell.x + 6, cell.y + 20, value, playing ? ink::bg : touched ? ink::amber : ink::paper, Control);
-            c.text (cell.x + 6, cell.y + 38, "st", playing ? ink::bg : ink::muted);
-            const int centre = cell.y + 27, length = int (std::lround (std::fabs (v[id]) * 21.0f));
-            c.box (cell.x + 52, cell.y + 6, 4, 42, playing ? mix (ink::amber, ink::bg, 64) : ink::track);
-            c.box (cell.x + 52, v[id] > 0 ? centre - length : centre, 4, length, playing ? ink::bg : ink::lilac);
-            c.box (cell.x + 50, centre, 8, 1, playing ? ink::bg : ink::muted);
+            const auto p = stepRect (s, k, routes (page));
+            const uint32_t id = stepId (s, k);
+            const bool active = stepOn (s) == k;
+            const int x = p.x + 29, mid = p.y + p.h / 2 - 3;
+            const int y = mid - int (std::lround (v[id] * (p.h / 2 - 15)));
+            if (active)
+            {
+                for (int j = 6; j < p.h - 5; ++j)
+                    c.box (p.x + 2, p.y + j, 53, 1, mix (ink::bg, accent, 10 + j * 48 / p.h));
+                c.box (p.x + 5, p.y + p.h - 8, 47, 3, accent);
+            }
+            else c.box (p.x + 9, p.y + p.h - 7, 40, 1, ink::track);
+            for (int dy : { -1, 0, 1 })
+                c.box (x - 4, mid + dy * (p.h / 2 - 16), 9, 1, ink::track);
+            c.box (x, p.y + 11, 1, p.h - 26, ink::track);
+            if (k)
+            {
+                c.box (x - 33, previous - 1, 4, 2, accent);
+                c.box (x - 30, std::min (y, previous) - 1, 2, std::abs (y - previous) + 2, accent);
+                c.box (x - 29, y - 1, 3, 2, accent);
+            }
+            c.box (x - 27, y - 1, 54, 2, accent);
+            previous = y;
+            if (active)
+            {
+                diamond (c, x, y, 10, ink::bg);
+                diamond (c, x, y, 9, accent);
+                diamond (c, x, y, 5, ink::paper);
+            }
+            else jewel (c, x, y, accent);
+            if (focused (id)) c.frame (p.x + 2, p.y + 4, 54, p.h - 8, ink::paper);
+        }
+    }
+
+    void oscillator (Canvas& c, int s) const
+    {
+        const auto r = regionRect (rSeq + s);
+        const Ink accent = ink::lane[s];
+        const int wave = int (v[waveId (s)]);
+        c.print (r.x, r.y, orbits::casework, 304, 304, 89);
+        legend (c, r.x + 35, r.y + 7, s ? orbits::vcoTwo : orbits::vcoOne, accent);
+        if (page == 6 + s) c.box (r.x + 14, r.y + 25, 42, 2, accent);
+        if (focused (waveId (s))) c.frame (r.x + 80, r.y + 3, 220, 25, ink::paper);
+        c.right (r.x + 287, r.y + 10, waveNames[wave], ink::label, Control);
+        int last = 0;
+        for (int i = 0; i < 88; ++i)
+        {
+            const int t = i % 44;
+            const int y = r.y + 9 + (wave == 2 ? 12 - t * 12 / 43 : t < (wave ? 12 : 22) ? 0 : 12);
+            if (i) c.box (r.x + 98 + i, std::min (y, last), 1, std::abs (y - last) + 1, accent);
+            last = y;
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            const auto p = vcoRect (s, k, false), l = vcoRect (s, k, true);
+            const auto pitch = vcoId (s, k, false), level = vcoId (s, k, true);
+            char text[32];
+            if (! k) formatParam (paramTable[paramIndex (pitch)], v[pitch], text, sizeof text);
+            else std::snprintf (text, sizeof text, "Sub %d   /%d", k, int (v[pitch]));
+            if (focused (pitch)) c.frame (p.x + 2, p.y, p.w - 5, p.h, ink::paper);
+            c.center (p.x, p.y + 10, p.w, text, ink::paper, Control);
+            if (focused (level)) c.frame (l.x + 2, l.y, l.w - 5, l.h - 3, ink::paper);
+            const int span = int (std::lround (v[level] * 72));
+            c.box (l.x + 14, l.y + 12, 72, 3, ink::track);
+            c.box (l.x + 14, l.y + 12, span, 3, accent);
+            jewel (c, l.x + 14 + span, l.y + 13, accent);
+        }
+    }
+
+    void status (Canvas& c) const
+    {
+        constexpr const char* tips[] = { "Tap a jewel to connect", "Tap a jewel to connect", "Clock and transport",
+                                         "Drag a step to set pitch", "Drag a step to set pitch", "Tap a voice to connect",
+                                         "Drag pitch or level", "Drag pitch or level", "Tap a wave to change it" };
+        if (page < 9) c.center (336, 233, 222, tips[page], ink::label, Control);
+        for (int i = 0; i < 2; ++i)
+        {
+            const uint32_t id = transportIds[i];
+            const auto r = transportRect (i);
+            const bool lit = focused (id) || (id == I::run && v[id] > .5f);
+            c.print (r.x + 2, r.y + 3, lit ? orbits::litKey : orbits::key, 108, 108, 30);
+            legend (c, r.x + 55, r.y + 11, i ? orbits::trigger : v[id] > .5f ? orbits::run : orbits::stop,
+                    lit ? ink::bg : ink::label);
+            if (focused (id)) c.frame (r.x + 2, r.y + 3, 107, 30, ink::paper);
         }
     }
 
     void banks (Canvas& c) const
     {
-        const int tab = pages[page].tab, n = bankCount (tab);
-        for (int i = 0, at = firstPage (tab); i < n && at + i < pageCount; ++i)
-            chip (c, bankRect (i, n), pages[at + i].chip, at + i == page, false);
+        if (bankCount (pages[page].tab) == 1)
+        {
+            constexpr const char* tips[] = { "Drag a level to mix the voices", "Shape the filter with the six knobs",
+                                             "Shape the volume with the six knobs" };
+            c.text (15, 233, tips[page - 9], ink::label, Control);
+            return;
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            const Rect r = bankRect (i);
+            const int id = bankPage (page, i);
+            const bool on = id == page;
+            c.print (r.x + 2, r.y + 3, on ? orbits::litKey : orbits::key, 108, 108, 30);
+            legend (c, r.x + 56, r.y + 11, orbits::banks + id * 87 * 17, on ? ink::bg : ink::label);
+        }
     }
 
-    // Encoder K1-K6's card: the parameter, its value and a bar (from the middle for the bipolar ones).
+    // One graphical control above each DriftOS knob. An edit shows its full readout in the nameplate.
     void card (Canvas& c, int slot) const
     {
         const Rect r = regionRect (rCard + slot);
         const uint32_t id = pages[page].ids[slot];
         const auto& info = paramTable[paramIndex (id)];
-        const bool touched = held == id, button = info.kind == necronomicon::Kind::button;
-        const bool lit = button && touched;
-        c.plate (r.x, r.y, r.w, r.h, lit ? ink::amber : touched ? ink::cardOn : ink::card,
-                 lit ? ink::amberEdge : touched ? ink::lilac : ink::rimSoft, 4);
-        const char tag[] = { 'K', char ('1' + slot), 0 };
-        c.text (r.x + 7, r.y + 6, tag, lit ? ink::bg : ink::amber);
-        char text[48];
-        std::snprintf (text, sizeof text, "%s", shortNames[id]);
-        fit (text, r.w - 34, Label);
-        c.text (r.x + 28, r.y + 6, text, lit ? ink::bg : ink::label);
-        if (button)
+        const bool touched = focused (id);
+        Ink accent = ink::silver;
+        if (page <= 1 && slot % 3) accent = ink::lane[slot % 3 - 1];
+        if (page == 3 || page == 4) accent = ink::lane[page - 3];
+        if (page == 5 || page == 9) accent = ink::lane[slot / 3];
+        if (page == 6 || page == 7) accent = ink::lane[page - 6];
+        if (page == 8 && slot < 2) accent = ink::lane[slot];
+        if (page == 10 || page == 11)
+            accent = id == I::egMode ? ink::silver : id == I::volume || id == I::vcaAttack || id == I::vcaDecay
+                   ? ink::lane[1] : ink::lane[0];
+        c.print (r.x, r.y, orbits::strip, 130, 130, 29);
+        if (touched) c.frame (r.x + 1, r.y + 1, 128, 27, ink::paper);
+        if (info.kind == Kind::button)
         {
-            c.text (r.x + 8, r.y + 19, touched ? "PRESSED" : "PRESS", lit ? ink::bg : ink::soft, Value);
+            c.plate (r.x + 10, r.y + 3, 110, 23, touched ? accent : ink::face, accent);
+            c.center (r.x, r.y + 9, r.w, shortNames[id], touched ? ink::bg : ink::paper, Control);
             return;
         }
-        formatParam (info, v[id], text, sizeof text, stepOctaves (v[I::seqOct]));
-        char* unit = std::strchr (text, ' ');
-        if (unit) *unit++ = 0;
-        const Type size = Canvas::measure (text, Value) <= 130 ? Value : Control;
-        c.text (r.x + 8, r.y + (size == Value ? 19 : 23), text, touched ? ink::amber : ink::paper, size);
-        if (unit) c.text (r.x + 13 + Canvas::measure (text, size), r.y + 26, unit, ink::muted);
-        const float span = info.max - info.min, at = span > 0 ? (v[id] - info.min) / span : 0.0f;
-        const int length = int (std::lround (130.0f * std::clamp (at, 0.0f, 1.0f)));
-        c.box (r.x + 8, r.y + 40, 130, 3, ink::track);
-        const Ink fill = touched ? ink::amber : ink::lilac;
-        if (info.min < 0) // bipolar: from the middle
-            c.box (std::min (r.x + 8 + 65, r.x + 8 + length), r.y + 40, std::abs (length - 65), 3, fill);
-        else
-            c.box (r.x + 8, r.y + 40, length, 3, fill);
+        if (info.kind == Kind::choice && info.max == 1)
+        {
+            const bool on = v[id] >= .5f;
+            c.plate (r.x + 38, r.y + 6, 54, 17, on ? mix (ink::panel, accent, 70) : ink::bg, on ? accent : ink::edge);
+            c.plate (r.x + (on ? 65 : 40), r.y + 7, 25, 15, on ? accent : ink::muted, ink::silver, 3);
+            return;
+        }
+        if (info.unit == Unit::attack || info.unit == Unit::decay)
+        {
+            const bool fall = info.unit == Unit::decay;
+            const int span = 15 + int (v[id] * 78);
+            int previous = 0;
+            for (int i = 0; i <= span; ++i)
+            {
+                const int t = (i * 256 + span / 2) / span;
+                const int y = r.y + 23 - (fall ? orbits::fall[t] : orbits::rise[t]) * 17 / 37;
+                const int x = r.x + (fall ? 17 + i : 111 - i);
+                c.box (x, y, 1, r.y + 24 - y, mix (ink::panel, accent, 64));
+                if (i) c.box (x, previous, 1, y - previous + 2, accent);
+                previous = y;
+            }
+            return;
+        }
+        const float at = (v[id] - info.min) / (info.max - info.min);
+        const int end = int (std::lround (98 * at)), start = info.min < 0 ? 49 : 0;
+        c.box (r.x + 16, r.y + 13, 98, 3, ink::track);
+        c.box (r.x + 16 + std::min (start, end), r.y + 13, std::abs (end - start), 3, accent);
+        jewel (c, r.x + 16 + end, r.y + 14, accent);
     }
 };
 } // namespace sp16
