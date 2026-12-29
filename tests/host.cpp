@@ -6,6 +6,7 @@
 // files into the output folder.
 //   host Necronomicon.clap OUT_FOLDER
 #include "wav.h"
+#include "sp16_bank.h"
 #include "../src/melodee_screen.h"
 #include <array>
 #include <chrono>
@@ -549,8 +550,16 @@ void testPresets()
         names.push_back (p.name), keys.push_back (p.key);
         CHECK (p.ours && (p.flags & CLAP_PRESET_DISCOVERY_IS_FACTORY_CONTENT) != 0);
     }
-    CHECK ((names == std::vector<std::string> { "Default", "Subharmonic Chords", "Polyrhythm Bass", "PWM Pad", "Sub Arp", "Hold Drone" }));
-    CHECK ((keys == std::vector<std::string> { "default", "subharmonic-chords", "polyrhythm-bass", "pwm-pad", "sub-arp", "hold-drone" }));
+    std::vector<std::string> expectedNames { "Default", "Subharmonic Chords", "Polyrhythm Bass", "PWM Pad", "Sub Arp", "Hold Drone" };
+    std::vector<std::string> expectedKeys { "default", "subharmonic-chords", "polyrhythm-bass", "pwm-pad", "sub-arp", "hold-drone" };
+    if (sp16Edition)
+        for (const auto& patch : sp16Bank)
+        {
+            expectedNames.emplace_back (patch.name);
+            expectedKeys.emplace_back (patch.key);
+        }
+    CHECK (names == expectedNames);
+    CHECK (keys == expectedKeys);
 
     Instance a;
     CHECK (a.presets != nullptr);
@@ -1810,8 +1819,10 @@ void testLoadDropsTransposition()
         load (a, saved);
         CHECK (near (pitch (a), c5, 0.003));
     }
-    for (const char* key : { "default", "subharmonic-chords", "polyrhythm-bass", "pwm-pad", "sub-arp", "hold-drone" })
+    int locations = 0;
+    for (const auto& patch : listPresets (locations))
     {
+        const char* key = patch.key.c_str();
         double heard[2] {};
         for (int after = 0; after < 2; ++after)
         {
@@ -2224,6 +2235,39 @@ void testScreenColorClock()
     draw (stopped);
     draw ({ true, 96, 0, false }, 240000); CHECK (pixels == half);
     draw ({ true, 150, 0, false }, 153600); CHECK (pixels == start);
+}
+
+// Check the sound as loaded, with the SP-16's sample rate and callback size.
+// At 135 BPM each sixteenth lasts exactly 4,900 frames.
+void testSp16Bank (const std::string& folder)
+{
+    constexpr int tick = 4900;
+    for (const auto& patch : sp16Bank)
+    {
+        Instance a (44100, 64);
+        CHECK (a.loadPreset (patch.key));
+        const bool five = patch.first == 1 && patch.second == 5;
+        CHECK (a.value ("Clock Div") == a.valueOf ("Clock Div", "1/16"));
+        CHECK (a.value ("Rhythm 1") == patch.first && a.value ("Rhythm 2") == patch.second);
+        CHECK (a.value ("Rhythm 1 > Seq 1") == 1 && a.value ("Rhythm 2 > Seq 2") == 1);
+        CHECK (a.value ("Rhythm 1 > Seq 2") == five && a.value ("Rhythm 2 > Seq 1") == five);
+        CHECK (a.value ("Rhythm Logic") == a.valueOf ("Rhythm Logic", five ? "XOR" : "OR"));
+        std::vector<float> l, r;
+        a.render (80 * tick, 64, l, r, [] (uint64_t at) { return playingFrom (0.0, 135.0, 44100.0, at); });
+        CHECK (l == r && rms (l, 0, l.size()) > 0.02);
+        CHECK (std::all_of (l.begin(), l.end(), [] (float v) { return std::isfinite (v) && std::fabs (v) < 0.55f; }));
+        // The common pulse is cancelled. Check the tail and all four attacks
+        // on every pass, even as the gap moves across bar lines.
+        if (five)
+            for (int i = 0; i < 80; i += 5)
+            {
+                const double tail = rms (l, i * tick + tick / 2, tick / 2);
+                for (int j = 1; j <= 4; ++j)
+                    CHECK (rms (l, (i + j) * tick, tick / 2) > std::max (0.01, 2.0 * tail));
+            }
+        const auto path = folder + "/demo-" + patch.key + ".wav";
+        CHECK (writeWav (path.c_str(), l, r, 44100));
+    }
 }
 
 void demos (const std::string& folder)
@@ -2933,6 +2977,7 @@ int main (int argc, char** argv)
     testReleaseBeforeNextPress();
     if (! sp16Edition) testScreenReportRetry(), testPageEditWithHostValue();
     demos (argv[2]);
+    if (sp16Edition) testSp16Bank (argv[2]);
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

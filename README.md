@@ -137,9 +137,9 @@ sounds again; otherwise the voice stays silent until a note, Trigger or an EG ch
 
 ## Presets
 
-Six factory presets, inside the plug-in: Melodee lists them on the plug-in's PRESETS page (any host with CLAP preset
-discovery does). A preset sets every control, the sequencers and the rhythm generators too; Default puts everything
-back.
+The MPC and SP-16 editions share the first six factory presets. The SP-16 edition also includes
+[After Hours](docs/control-guides/sp16/README.md#after-hours), twelve more sounds for DriftOS.
+Choose a patch in PRESETS to recall its sound, sequences and rhythm settings together. Default restores the initial patch.
 
 | Preset | What it is |
 |---|---|
@@ -292,9 +292,14 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.3` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+Version `0.3.3-sp16.4` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
 interfaces from `7e9603d`. It keeps the CLAP id, parameters, factory presets and saved state of 0.3.3.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
+
+**After Hours.** The SP-16 edition adds four softer patches, four five-step techno patterns and four
+polyrhythms. Try 5 Underpass over a straight kick at 135 BPM. XOR cancels the shared tick of the /1
+and /5 generators on both rows. The next four ticks play the four steps, then the gap returns.
+For a slower pattern, 4x7 Tunnel puts the bass on the beat and the stab on every seventh sixteenth.
 
 **Sound on SP-16.** Version `0.3.3-sp16.3` reduces aliasing on bright notes and heavily driven patches.
 It smooths each oscillator edge over four inner samples and follows the moving pulse width across a
@@ -344,7 +349,7 @@ In the SP-16 toolchain image (GCC 11, QEMU, the glibc 2.13 sysroot), with an sp1
 
 ```sh
 NECRONOMICON_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
-tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.3-SP-16.zip
+tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necronomicon-0.3.3-sp16.4-SP-16.zip
 ```
 
 - `make sp16` builds `build/Necronomicon-sp16.clap` (`-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -353,9 +358,8 @@ tools/package-sp16.sh ~/src/sp16plugins build/Necronomicon-sp16.clap build/Necro
 - `make sp16-test` checks its glibc symbol versions (`sp16-check-glibc`), then runs under `qemu-arm -cpu cortex-a9`
   with the unit's libraries: the engine's checks (`tests/unit.cpp`), the host tests (`tests/host.cpp`, less the MPC
   page's), the page's tests (`tests/sp16.cpp`, captures in `build/sp16/`) and the sound's fingerprint against
-  `tests/fingerprint-sp16.txt`. The two targets use separate sound references. The new oscillator and output
-  filter change all 50 SP-16 fingerprints. The optimized oscillator and NEON filter match all 50 renders
-  of the same signal path with scalar filtering. The MPC fingerprints are unchanged.
+  `tests/fingerprint-sp16.txt`. The SP-16 suite has 62 sound references. The bank adds twelve preset renders
+  and preserves all 50 references from 0.3.3-sp16.3. The MPC fingerprints are unchanged.
 - At 44.1 kHz with the filter open, `tests/unit.cpp` checks a held 3,172 Hz square, pulse and saw.
   The seventh harmonic lands just above Nyquist. Energy outside the harmonics must stay at least
   55 dB below the total at normal level and 45 dB below at full oscillator level and volume.

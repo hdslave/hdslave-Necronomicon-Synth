@@ -1,8 +1,8 @@
 // Necronomicon: a polyrhythmic subharmonic synthesizer as a CLAP plug-in, made for the Akai MPC Sample.
 // This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which cuts the
 // block at each event so every change lands on its frame. The sound and the sequencers are in engine.h.
-// Built with NECRONOMICON_SP16 it is the SP-16 edition: the same engine, parameters, presets and state, with the
-// SP-16's page (sp16.h, sp16_clap.h) in place of the MPC's.
+// The SP-16 edition shares the original six presets, parameters and state. NECRONOMICON_SP16 selects its
+// additional factory bank, signal path and screen (sp16.h, sp16_clap.h).
 #ifdef NECRONOMICON_SP16
 #include "sp16.h"
 #else

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cmath>
+#include "sp16_bank.h"
 
 namespace
 {
@@ -18,13 +19,17 @@ const std::vector<std::string> order01 { "VCO 1 Freq", "VCO 1 Sub 1", "VCO 1 Sub
 std::vector<Scenario> scenarios()
 {
     std::vector<Scenario> list;
-    for (const char* key : { "default", "subharmonic-chords", "polyrhythm-bass", "pwm-pad", "sub-arp", "hold-drone" })
-    {
+    auto addPreset = [&] (const char* key) {
         Scenario s;
         s.name = std::string ("preset-") + key;
         s.preset = key;
         list.push_back (s);
-    }
+    };
+    for (const char* key : { "default", "subharmonic-chords", "polyrhythm-bass", "pwm-pad", "sub-arp", "hold-drone" })
+        addPreset (key);
+    if (std::strstr (factory->get_plugin_descriptor (factory, 0)->version, "-sp16."))
+        for (const auto& patch : sp16Bank)
+            addPreset (patch.key);
     // The bench's patches.
     Scenario worst;
     worst.name = "bench-worst";
@@ -36,6 +41,7 @@ std::vector<Scenario> scenarios()
     typical.values = { { "VCA Decay", 0.35 }, { "Resonance", 0.3 } };
     list.push_back (typical);
     // Random settings with the buttons, notes and knobs moving while it plays.
+    const auto firstRandom = list.size(); // the factory bank differs between editions
     for (uint32_t r = 0; r < 24; ++r)
     {
         Scenario s;
@@ -50,7 +56,7 @@ std::vector<Scenario> scenarios()
     // Other block sizes (the same sound as random-0) and other rates.
     for (uint32_t block : { 1u, 37u, 4096u })
     {
-        Scenario s = list[8];
+        Scenario s = list[firstRandom];
         s.name = "random-0-block-" + std::to_string (block);
         s.block = block;
         list.push_back (s);

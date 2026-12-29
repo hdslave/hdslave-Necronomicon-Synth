@@ -75,6 +75,145 @@ constexpr PresetValue holdDrone[] = {
     { seq2Step2, -5.0f / 24.0f }, { seq2Step3, 4.0f / 24.0f }, { seq2Step4, 0.0f },
     { rhythm1, 16.0f }, { rhythm2, 12.0f }, { clockDiv, 3.0f },
 };
+
+#ifdef NECRONOMICON_SP16
+// Soft attacks and low resonance. Leave the VCA free to close between notes.
+constexpr PresetValue feltKeys[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 2.0f }, { vco1Sub2, 4.0f },
+    { vco1Level, 0.28f }, { vco1Sub1Level, 0.64f }, { vco1Sub2Level, 0.31f },
+    { vco2Wave, 2.0f }, { vco2Freq, 3.0f / 48.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.27f }, { vco2Sub1Level, 0.52f }, { vco2Sub2Level, 0.13f },
+    { cutoff, 0.425f }, { resonance, 0.08f }, { vcfEgAmt, 0.09f }, { vcfAttack, 0.39f }, { vcfDecay, 0.69f },
+    { vcaAttack, 0.32f }, { vcaDecay, 0.8f }, { volume, 0.73f },
+    { seq1Step1, 0.0f }, { seq1Step2, 0.0f }, { seq1Step3, -2.0f / 24.0f }, { seq1Step4, -5.0f / 24.0f },
+    { seq2Step1, 0.0f }, { seq2Step2, 2.0f / 24.0f }, { seq2Step3, 0.0f }, { seq2Step4, -1.0f / 24.0f },
+    { rhythm1, 8.0f }, { rhythm2, 8.0f },
+};
+constexpr PresetValue lowLantern[] = {
+    { vco1Wave, 0.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.04f }, { vco1Sub1Level, 0.61f }, { vco1Sub2Level, 0.28f },
+    { vco2Wave, 2.0f }, { vco2Freq, 0.0f }, { vco2Sub1, 4.0f }, { vco2Sub2, 2.0f },
+    { vco2Level, 0.13f }, { vco2Sub1Level, 0.18f }, { vco2Sub2Level, 0.28f },
+    { cutoff, 0.347f }, { resonance, 0.08f }, { vcfEgAmt, 0.095f }, { vcfAttack, 0.17f }, { vcfDecay, 0.49f },
+    { vcaAttack, 0.23f }, { vcaDecay, 0.68f }, { volume, 0.67f },
+    { seq1Step1, -3.0f / 24.0f }, { seq1Step2, -3.0f / 24.0f }, { seq1Step3, -1.0f / 24.0f }, { seq1Step4, -3.0f / 24.0f },
+    { seq2Step1, -3.0f / 24.0f }, { seq2Step2, -3.0f / 24.0f }, { seq2Step3, -1.0f / 24.0f }, { seq2Step4, -3.0f / 24.0f },
+    { rhythm1, 4.0f }, { rhythm2, 4.0f },
+};
+constexpr PresetValue duskChords[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 2.0f }, { vco1Sub2, 4.0f },
+    { vco1Level, 0.32f }, { vco1Sub1Level, 0.55f }, { vco1Sub2Level, 0.31f },
+    { vco2Wave, 2.0f }, { vco2Freq, 7.0f / 48.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.23f }, { vco2Sub1Level, 0.45f }, { vco2Sub2Level, 0.18f },
+    { cutoff, 0.44f }, { resonance, 0.09f }, { vcfEgAmt, 0.045f }, { vcfAttack, 0.58f }, { vcfDecay, 0.88f },
+    { vcaAttack, 0.56f }, { vcaDecay, 0.93f }, { volume, 0.67f },
+    { seq1Step1, 0.0f }, { seq1Step2, -2.0f / 24.0f }, { seq1Step3, -5.0f / 24.0f }, { seq1Step4, -2.0f / 24.0f },
+    { seq2Step1, 0.0f }, { seq2Step2, 0.0f }, { seq2Step3, -2.0f / 24.0f }, { seq2Step4, -2.0f / 24.0f },
+    { rhythm1, 16.0f }, { rhythm2, 8.0f },
+};
+constexpr PresetValue stillAir[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 2.0f }, { vco1Sub2, 4.0f },
+    { vco1Level, 0.29f }, { vco1Sub1Level, 0.52f }, { vco1Sub2Level, 0.22f },
+    { vco2Wave, 1.0f }, { vco2Freq, 7.0f / 48.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.17f }, { vco2Sub1Level, 0.41f }, { vco2Sub2Level, 0.21f },
+    { cutoff, 0.422f }, { resonance, 0.085f }, { vcfEgAmt, 0.065f }, { vcfAttack, 0.72f }, { vcfDecay, 0.92f },
+    { vcaAttack, 0.68f }, { vcaDecay, 0.99f }, { volume, 0.67f },
+    { seq1Step1, 0.0f }, { seq1Step2, 0.0f }, { seq1Step3, -2.0f / 24.0f }, { seq1Step4, 0.0f },
+    { seq2Step1, 0.0f }, { seq2Step2, -2.0f / 24.0f }, { seq2Step3, 0.0f }, { seq2Step4, 0.0f },
+    { rhythm1, 16.0f }, { rhythm2, 12.0f },
+};
+// Five sixteenths. Both rows take /1 and /5 under XOR, so the common tick is silent
+// and the other four ticks play the four steps in order.
+constexpr PresetValue warehouseUnderpass[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.13f }, { vco1Sub1Level, 0.72f }, { vco1Sub2Level, 0.35f },
+    { vco2Wave, 0.0f }, { vco2Freq, 0.0f }, { vco2Sub1, 4.0f }, { vco2Sub2, 2.0f },
+    { vco2Level, 0.04f }, { vco2Sub1Level, 0.0f }, { vco2Sub2Level, 0.23f },
+    { cutoff, 0.333f }, { resonance, 0.14f }, { vcfEgAmt, 0.19f }, { vcfAttack, 0.1f }, { vcfDecay, 0.38f },
+    { vcaAttack, 0.13f }, { vcaDecay, 0.53f }, { volume, 0.76f },
+    { seq1Step1, -5.0f / 24.0f }, { seq1Step2, -5.0f / 24.0f }, { seq1Step3, -5.0f / 24.0f }, { seq1Step4, -3.0f / 24.0f },
+    { seq2Step1, -5.0f / 24.0f }, { seq2Step2, -5.0f / 24.0f }, { seq2Step3, -5.0f / 24.0f }, { seq2Step4, -3.0f / 24.0f },
+    { rhythm1, 1.0f }, { rhythm2, 5.0f }, { rhythmLogic, 1.0f }, { rhythm1Seq2, 1.0f }, { rhythm2Seq1, 1.0f },
+};
+constexpr PresetValue warehouseDub[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 2.0f }, { vco1Sub2, 4.0f },
+    { vco1Level, 0.37f }, { vco1Sub1Level, 0.55f }, { vco1Sub2Level, 0.25f },
+    { vco2Wave, 2.0f }, { vco2Freq, 3.0f / 48.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.32f }, { vco2Sub1Level, 0.49f }, { vco2Sub2Level, 0.0f },
+    { cutoff, 0.392f }, { resonance, 0.21f }, { vcfEgAmt, 0.23f }, { vcfAttack, 0.19f }, { vcfDecay, 0.44f },
+    { vcaAttack, 0.21f }, { vcaDecay, 0.56f }, { volume, 0.78f },
+    { seq1Step1, -5.0f / 24.0f }, { seq1Step2, -5.0f / 24.0f }, { seq1Step3, -5.0f / 24.0f }, { seq1Step4, -7.0f / 24.0f },
+    { seq2Step1, -5.0f / 24.0f }, { seq2Step2, -5.0f / 24.0f }, { seq2Step3, -3.0f / 24.0f }, { seq2Step4, -4.0f / 24.0f },
+    { rhythm1, 1.0f }, { rhythm2, 5.0f }, { rhythmLogic, 1.0f }, { rhythm1Seq2, 1.0f }, { rhythm2Seq1, 1.0f },
+};
+constexpr PresetValue warehousePiston[] = {
+    { vco1Wave, 0.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.09f }, { vco1Sub1Level, 0.46f }, { vco1Sub2Level, 0.22f },
+    { vco2Wave, 1.0f }, { vco2Freq, 0.0f }, { vco2Sub1, 3.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.38f }, { vco2Sub1Level, 0.31f }, { vco2Sub2Level, 0.23f },
+    { cutoff, 0.405f }, { resonance, 0.28f }, { vcfEgAmt, 0.26f }, { vcfAttack, 0.09f }, { vcfDecay, 0.28f },
+    { vcaAttack, 0.12f }, { vcaDecay, 0.48f }, { volume, 0.94f },
+    { seq1Step1, -2.0f / 24.0f }, { seq1Step2, -2.0f / 24.0f }, { seq1Step3, -2.0f / 24.0f }, { seq1Step4, -2.0f / 24.0f },
+    { seq2Step1, -2.0f / 24.0f }, { seq2Step2, -2.0f / 24.0f }, { seq2Step3, 5.0f / 24.0f }, { seq2Step4, -2.0f / 24.0f },
+    { rhythm1, 1.0f }, { rhythm2, 5.0f }, { rhythmLogic, 1.0f }, { rhythm1Seq2, 1.0f }, { rhythm2Seq1, 1.0f },
+};
+constexpr PresetValue warehouseShift[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.16f }, { vco1Sub1Level, 0.55f }, { vco1Sub2Level, 0.37f },
+    { vco2Wave, 2.0f }, { vco2Freq, 7.0f / 48.0f }, { vco2Sub1, 4.0f }, { vco2Sub2, 2.0f },
+    { vco2Level, 0.22f }, { vco2Sub1Level, 0.36f }, { vco2Sub2Level, 0.16f },
+    { cutoff, 0.37f }, { resonance, 0.17f }, { vcfEgAmt, 0.17f }, { vcfAttack, 0.29f }, { vcfDecay, 0.52f },
+    { vcaAttack, 0.31f }, { vcaDecay, 0.565f }, { volume, 0.74f },
+    { seq1Step1, -3.0f / 24.0f }, { seq1Step2, -3.0f / 24.0f }, { seq1Step3, -3.0f / 24.0f }, { seq1Step4, -3.0f / 24.0f },
+    { seq2Step1, -3.0f / 24.0f }, { seq2Step2, 0.0f }, { seq2Step3, -3.0f / 24.0f }, { seq2Step4, -5.0f / 24.0f },
+    { rhythm1, 1.0f }, { rhythm2, 5.0f }, { rhythmLogic, 1.0f }, { rhythm1Seq2, 1.0f }, { rhythm2Seq1, 1.0f },
+};
+// Two different divisions on independent rows. A shared pulse triggers the envelopes only once.
+constexpr PresetValue warehouseKiln[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.11f }, { vco1Sub1Level, 0.72f }, { vco1Sub2Level, 0.32f },
+    { vco2Wave, 0.0f }, { vco2Freq, 0.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.16f }, { vco2Sub1Level, 0.3f }, { vco2Sub2Level, 0.0f },
+    { cutoff, 0.33f }, { resonance, 0.19f }, { vcfEgAmt, 0.22f }, { vcfAttack, 0.13f }, { vcfDecay, 0.43f },
+    { vcaAttack, 0.14f }, { vcaDecay, 0.61f }, { volume, 0.79f },
+    { seq1Step1, -4.0f / 24.0f }, { seq1Step2, -4.0f / 24.0f }, { seq1Step3, -4.0f / 24.0f }, { seq1Step4, -2.0f / 24.0f },
+    { seq2Step1, -4.0f / 24.0f }, { seq2Step2, 3.0f / 24.0f }, { seq2Step3, -4.0f / 24.0f }, { seq2Step4, -4.0f / 24.0f },
+    { rhythm1, 3.0f }, { rhythm2, 4.0f },
+};
+constexpr PresetValue warehouseVault[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.16f }, { vco1Sub1Level, 0.59f }, { vco1Sub2Level, 0.34f },
+    { vco2Wave, 1.0f }, { vco2Freq, 7.0f / 48.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.28f }, { vco2Sub1Level, 0.29f }, { vco2Sub2Level, 0.22f },
+    { cutoff, 0.415f }, { resonance, 0.27f }, { vcfEgAmt, 0.22f }, { vcfAttack, 0.14f }, { vcfDecay, 0.36f },
+    { vcaAttack, 0.18f }, { vcaDecay, 0.57f }, { volume, 0.91f },
+    { seq1Step1, -5.0f / 24.0f }, { seq1Step2, -5.0f / 24.0f }, { seq1Step3, -5.0f / 24.0f }, { seq1Step4, -5.0f / 24.0f },
+    { seq2Step1, -5.0f / 24.0f }, { seq2Step2, -7.0f / 24.0f }, { seq2Step3, -5.0f / 24.0f }, { seq2Step4, -10.0f / 24.0f },
+    { rhythm1, 3.0f }, { rhythm2, 5.0f },
+};
+constexpr PresetValue warehouseTunnel[] = {
+    { vco1Wave, 0.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.07f }, { vco1Sub1Level, 0.47f }, { vco1Sub2Level, 0.2f },
+    { vco2Wave, 2.0f }, { vco2Freq, 0.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.32f }, { vco2Sub1Level, 0.37f }, { vco2Sub2Level, 0.09f },
+    { cutoff, 0.368f }, { resonance, 0.14f }, { vcfEgAmt, 0.2f }, { vcfAttack, 0.28f }, { vcfDecay, 0.61f },
+    { vcaAttack, 0.21f }, { vcaDecay, 0.69f }, { volume, 0.71f },
+    { seq1Step1, -3.0f / 24.0f }, { seq1Step2, -3.0f / 24.0f }, { seq1Step3, -3.0f / 24.0f }, { seq1Step4, -3.0f / 24.0f },
+    { seq2Step1, -3.0f / 24.0f }, { seq2Step2, 0.0f }, { seq2Step3, -3.0f / 24.0f }, { seq2Step4, 4.0f / 24.0f },
+    { rhythm1, 4.0f }, { rhythm2, 7.0f },
+};
+constexpr PresetValue warehouseSilo[] = {
+    { vco1Wave, 2.0f }, { vco1Sub1, 4.0f }, { vco1Sub2, 2.0f },
+    { vco1Level, 0.18f }, { vco1Sub1Level, 0.63f }, { vco1Sub2Level, 0.25f },
+    { vco2Wave, 2.0f }, { vco2Freq, 7.0f / 48.0f }, { vco2Sub1, 2.0f }, { vco2Sub2, 4.0f },
+    { vco2Level, 0.35f }, { vco2Sub1Level, 0.43f }, { vco2Sub2Level, 0.16f },
+    { cutoff, 0.421f }, { resonance, 0.23f }, { vcfEgAmt, 0.19f }, { vcfAttack, 0.38f }, { vcfDecay, 0.65f },
+    { vcaAttack, 0.38f }, { vcaDecay, 0.74f }, { volume, 0.74f },
+    { seq1Step1, -2.0f / 24.0f }, { seq1Step2, -2.0f / 24.0f }, { seq1Step3, -2.0f / 24.0f }, { seq1Step4, -5.0f / 24.0f },
+    { seq2Step1, -2.0f / 24.0f }, { seq2Step2, -2.0f / 24.0f }, { seq2Step3, -4.0f / 24.0f }, { seq2Step4, -2.0f / 24.0f },
+    { rhythm1, 5.0f }, { rhythm2, 8.0f },
+};
+#endif
 } // namespace presetValues
 
 #define NECRONOMICON_PRESET(name, key, list) Preset { name, key, list, (uint32_t) (sizeof (list) / sizeof (list[0])) }
@@ -85,6 +224,20 @@ inline const Preset presetTable[] = {
     NECRONOMICON_PRESET ("PWM Pad", "pwm-pad", presetValues::pwmPad),
     NECRONOMICON_PRESET ("Sub Arp", "sub-arp", presetValues::subArp),
     NECRONOMICON_PRESET ("Hold Drone", "hold-drone", presetValues::holdDrone),
+#ifdef NECRONOMICON_SP16
+    NECRONOMICON_PRESET ("Felt Keys", "felt-keys", presetValues::feltKeys),
+    NECRONOMICON_PRESET ("Low Lantern", "low-lantern", presetValues::lowLantern),
+    NECRONOMICON_PRESET ("Dusk Chords", "dusk-chords", presetValues::duskChords),
+    NECRONOMICON_PRESET ("Still Air", "still-air", presetValues::stillAir),
+    NECRONOMICON_PRESET ("5 Underpass", "5-underpass", presetValues::warehouseUnderpass),
+    NECRONOMICON_PRESET ("5 Cold Dub", "5-cold-dub", presetValues::warehouseDub),
+    NECRONOMICON_PRESET ("5 Piston", "5-piston", presetValues::warehousePiston),
+    NECRONOMICON_PRESET ("5 Night Shift", "5-night-shift", presetValues::warehouseShift),
+    NECRONOMICON_PRESET ("3x4 Kiln", "3x4-kiln", presetValues::warehouseKiln),
+    NECRONOMICON_PRESET ("3x5 Vault", "3x5-vault", presetValues::warehouseVault),
+    NECRONOMICON_PRESET ("4x7 Tunnel", "4x7-tunnel", presetValues::warehouseTunnel),
+    NECRONOMICON_PRESET ("5x8 Silo", "5x8-silo", presetValues::warehouseSilo),
+#endif
 };
 #undef NECRONOMICON_PRESET
 inline const Preset* findPreset (const char* key)

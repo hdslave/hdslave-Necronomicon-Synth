@@ -6,19 +6,54 @@ generators, counting the host's clock, move the sequencers.
 
 ![A ripple on R1 and a bright upper jewel show the pulse to Seq 1](rhythm.png)
 
-Version 0.3.3-sp16.3 reduces aliasing on high notes and when you turn the mixer levels up.
-The six factory patches, control layout and saved projects remain compatible.
+Version 0.3.3-sp16.4 adds the After Hours bank.
+The original six factory patches, control layout and saved projects remain compatible.
 This revision still needs a hands-on check on the SP-16.
 
 ## Start playing
 
 1. If Necronomicon is already in **Plugins**, go to step 2. To install the standalone download,
    unzip it and put both `Necronomicon.clap` and the `Necronomicon` folder in `Plugins/` at the root
-   of your DriftOS stick. The six factory presets are built in.
+   of your DriftOS stick. All 18 factory presets are built in.
 2. In DriftOS, open **TRACK MENU** on an unused track. Set **TRACK TYPE** to **PLUGIN**, choose
    **SELECT PLUGIN → hdslave Necronomicon**, then tap **OPEN UI**. Use the host's preset controls to change presets.
 3. Press **PLAY**. The rhythm generators count the host's tempo, so the pattern follows the song and stops with it.
 4. Stopped, press the selector to hear the patch: it is **Trigger**, both envelopes at once.
+
+## After Hours
+
+Open **PRESETS** and choose a sound from **FACTORY**. Try 135 BPM with a straight kick on another
+track. Let the transport run for several bars to hear the accents move. The patch follows your
+project tempo. For a gentler top end, tap **FILTER** and lower **Cutoff**.
+
+| Soft tones | What to listen for |
+|---|---|
+| Felt Keys | A muted minor chord with space between attacks |
+| Low Lantern | A rounded sub bass that lifts on the third beat |
+| Dusk Chords | A low fifth with a faster upper voice |
+| Still Air | A slowly opening pulse over a soft bed of saws |
+
+**Five-step techno** uses a gap and four hits. Both wheels feed both rows with XOR.
+The /1 and /5 pulses cancel on the first tick, then the four notes play in order.
+The gap comes back every five sixteenths. The four on-screen pitches remain editable.
+Change the two rhythm divisions or the routing to break out of that cycle.
+
+| Five-step techno | What to listen for |
+|---|---|
+| 5 Underpass | A low roll with a lift just before the gap |
+| 5 Cold Dub | Short minor stabs that open and fall back |
+| 5 Piston | A dry hollow pulse with a higher third hit |
+| 5 Night Shift | A softer attack with a moving fifth above the bass |
+
+**Polyrhythmic techno** uses separate clocks. Each number counts sixteenths between
+steps of one row. A shared hit opens the envelopes once.
+
+| Polyrhythm | What to listen for |
+|---|---|
+| 3x4 Kiln | A three-tick bass against a pulse on the beat |
+| 3x5 Vault | A low pedal and a changing upper pulse that meet every 15 ticks |
+| 4x7 Tunnel | A steady bass under stabs that move across the bar |
+| 5x8 Silo | Long tails and a five-tick bass under a half-bar chord |
 
 ## Play with pads or keys
 
