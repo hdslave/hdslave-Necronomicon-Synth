@@ -295,7 +295,7 @@ and these compiler flags.
 
 ## Build for SP-16
 
-Version `0.3.3-sp16.8` targets [sp16plugins 0.2](https://github.com/hdslave/sp16plugins) with both screen
+Version `0.3.3-sp16.8` targets [sp16plugins 0.2](https://github.com/PimpMySP16/sp16plugins) with both screen
 interfaces from `7e9603d`. It keeps the CLAP id, existing parameter ids, preset keys and state format.
 Build with `NECRONOMICON_SP16` for the unit's Cortex-A9 (ARMv7, NEON, softfp) and glibc 2.13.
 
@@ -331,7 +331,7 @@ and filter together retain the original delay of 12 output samples. The mixer dr
 times, tuning and controls are unchanged.
 
 **Note releases on SP-16.** The key map above applies with one important difference for existing patterns.
-The SP-16 follows sections 4.3–4.5 of the [note specification](https://github.com/hdslave/sp16plugins/blob/637143d/SPEC.md#4-notes).
+The SP-16 follows sections 4.3–4.5 of the [note specification](https://github.com/PimpMySP16/sp16plugins/blob/637143d/SPEC.md#4-notes).
 With Run off, hold a key for as long as its transposition should last. When all keys are up the note can
 ring out at its own pitch, then the next trigger plays at the patch pitch. An EG Hold drone returns to the
 patch pitch on release. With Run on, releasing a step pad returns just its row to the underlying pattern.
